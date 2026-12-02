@@ -1,10 +1,11 @@
-/* AiRBorN operator console — approve / suspend users. Operator rights are enforced by firestore.rules (email allow-list), not by this page. */
+/* AiRBorN operator console (v2). Operator rights are enforced by firestore.rules (verified-email allow-list), not by this page. */
 const C = window.AB_CONFIG || {};
+const AB = window.AiRBorN;
 const $ = id => document.getElementById(id);
 const app = $("app");
 const BASE = C.base || "/airborn/";
 const HANDLE_RE = /^[a-z0-9](?:[a-z0-9-]{0,22}[a-z0-9])?$/;
-let S = null, user = null, tab = "pending";
+let S = null, user = null, tab = "pending", pages = {};
 
 function el(tag, attrs, kids) {
   const e = document.createElement(tag);
@@ -18,64 +19,162 @@ function el(tag, attrs, kids) {
   return e;
 }
 function status(t, cls) { const s = $("status"); s.textContent = t || ""; s.className = "ed-status " + (cls || ""); }
+const errText = e => e && (e.code || e.message) || "오류";
+async function mediaId(dataUrl) {
+  if (!dataUrl) return "";
+  const ext = dataUrl.startsWith("data:image/webp") ? "webp" : dataUrl.startsWith("data:image/png") ? "png" : "jpg";
+  const h = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(dataUrl));
+  return Array.from(new Uint8Array(h).slice(0, 6), b => b.toString(16).padStart(2, "0")).join("") + "." + ext;
+}
+function download(name, obj) {
+  const a = el("a", { href: URL.createObjectURL(new Blob([JSON.stringify(obj)], { type: "application/json" })), download: name });
+  document.body.append(a); a.click(); a.remove();
+}
+const stamp = () => new Date().toISOString().slice(0, 16).replace(/[-:T]/g, "");
+async function backupNow(label) {
+  const data = await S.exportAll();
+  download(`airborn-backup-${stamp()}${label ? "-" + label : ""}.json`, data);
+  return data;
+}
 
 async function render() {
   app.innerHTML = "";
   let users;
-  try { users = await S.listUsers(); }
+  try { users = await S.listUsers(); pages = Object.fromEntries((await S.listPages()).map(p => [p.id, p])); }
   catch (e) { app.append(el("section", { class: "ed-card ed-narrow" }, [el("h2", { text: "운영자 권한이 없습니다" }), el("p", { class: "ed-muted", text: `${user.email} 계정은 운영자 목록에 없습니다.` })])); return; }
   const by = s => users.filter(u => (u.status || "pending") === s);
-  const tabs = el("div", { class: "ed-row ad-tabs" }, [["pending", "대기"], ["approved", "승인됨"], ["suspended", "중지"]].map(([k, t]) =>
-    el("button", { type: "button", class: "ed-ghost" + (tab === k ? " on" : ""), text: `${t} ${by(k).length}`, on: { click: () => { tab = k; render(); } } })));
-  app.append(tabs);
+  const tabs = [["pending", `대기 ${by("pending").length}`], ["approved", `승인됨 ${by("approved").length}`], ["suspended", `중지 ${by("suspended").length}`], ["invites", "초대"], ["data", "백업·복구"]];
+  app.append(el("div", { class: "ed-row ad-tabs" }, tabs.map(([k, t]) =>
+    el("button", { type: "button", class: "ed-ghost" + (tab === k ? " on" : ""), text: t, on: { click: () => { tab = k; render(); } } }))));
+  if (tab === "invites") return renderInvites();
+  if (tab === "data") return renderData(users);
   const list = by(tab);
   if (!list.length) app.append(el("p", { class: "ed-muted ed-center", text: "해당하는 사용자가 없습니다." }));
   list.forEach(u => app.append(userCard(u)));
-  app.append(importCard());
 }
 
 function userCard(u) {
   const card = el("section", { class: "ed-card" }, [
-    el("div", { class: "ed-row" }, [el("h2", { text: u.name || "(이름 없음)" }), el("span", { class: "ed-hint", text: u.email || "" })]),
-  ]);
+    el("div", { class: "ed-row" }, [el("h2", { text: u.name || "(이름 없음)" }),
+      u.inviteCode ? el("span", { class: "ad-tag", text: "초대" }) : null,
+      el("span", { class: "ed-hint", text: u.email || "" })])]);
   const msg = el("p", { class: "ed-err" });
-  if ((u.status || "pending") === "pending") {
+  const st = u.status || "pending";
+  if (st === "pending") {
     const h = el("input", { type: "text", maxlength: "24", value: u.requestedHandle || "", autocapitalize: "none", spellcheck: "false" });
     card.append(el("label", { class: "ed-f" }, ["승인할 주소", h]),
       el("button", { type: "button", class: "ed-primary ed-wide", text: "승인 → 페이지 생성", on: { click: async () => {
         const v = h.value.trim().toLowerCase();
         if (!HANDLE_RE.test(v)) { msg.textContent = "주소 형식 오류"; return; }
         if (await S.pageExists(v)) { msg.textContent = "이미 쓰이는 주소입니다"; return; }
-        try { await S.approve(u.id, v, u.name); status(`@${v} 승인`, "ok"); render(); } catch (e) { msg.textContent = "실패: " + (e.code || e.message); }
+        try { await S.approve(u.id, v, u.name); status(`@${v} 승인`, "ok"); render(); } catch (e) { msg.textContent = "실패: " + errText(e); }
       } } }),
       el("button", { type: "button", class: "ed-ghost ed-wide ed-danger", text: "거절 (중지 목록으로)", on: { click: async () => { await S.setStatus(u.id, null, "suspended"); render(); } } }), msg);
-  } else {
-    const url = location.origin + BASE + (u.handle || "") + "/";
-    card.append(el("p", { class: "ed-muted ed-url", text: u.handle ? url : "-" }),
-      el("div", { class: "ed-row" }, [
-        u.handle ? el("a", { class: "ed-ghost", href: url, target: "_blank", rel: "noopener", text: "페이지 열기 ↗" }) : null,
-        u.status === "approved"
-          ? el("button", { type: "button", class: "ed-ghost ed-danger", text: "이용 중지", on: { click: async () => { if (confirm(`@${u.handle} 페이지를 비공개로 돌리고 편집을 막을까요?`)) { await S.setStatus(u.id, u.handle, "suspended"); render(); } } } })
-          : el("button", { type: "button", class: "ed-ghost", text: u.handle ? "다시 허용" : "대기로 되돌리기", on: { click: async () => { await S.setStatus(u.id, u.handle, u.handle ? "approved" : "pending"); render(); } } })
-      ]));
+    return card;
   }
+  const pg = pages[u.handle];
+  const url = location.origin + BASE + (u.handle || "") + "/";
+  card.append(el("p", { class: "ed-muted ed-url", text: u.handle ? `${url} · ${pg ? (pg.published ? "공개" : "비공개") : "페이지 없음"}${pg && pg.active === false ? " · 중지됨" : ""}` : "-" }));
+  const row = el("div", { class: "ed-row" });
+  if (u.handle && pg) {
+    row.append(el("a", { class: "ed-ghost", href: url, target: "_blank", rel: "noopener", text: "페이지 ↗" }),
+      el("a", { class: "ed-ghost", href: `../edit/?h=${u.handle}`, text: "대리 편집" }),
+      el("button", { type: "button", class: "ed-ghost", text: pg.published ? "비공개로" : "공개로", on: { click: async () => { await S.setPublished(u.handle, !pg.published); render(); } } }));
+  }
+  if (st === "approved")
+    row.append(el("button", { type: "button", class: "ed-ghost ed-danger", text: "이용 중지", on: { click: async () => {
+      if (confirm(`@${u.handle} 를 중지할까요? 공개 페이지가 내려가고 편집이 막힙니다.`)) { await S.setStatus(u.id, u.handle, "suspended"); render(); } } } }));
+  else
+    row.append(el("button", { type: "button", class: "ed-ghost", text: u.handle ? "다시 허용" : "대기로 되돌리기", on: { click: async () => { await S.setStatus(u.id, u.handle, u.handle ? "approved" : "pending"); render(); } } }));
+  row.append(el("button", { type: "button", class: "ed-ghost ed-danger", text: "삭제", on: { click: async () => {
+    if (!confirm(`${u.name} 계정 정보와 @${u.handle || "-"} 페이지를 삭제합니다. 되돌리려면 백업 파일이 필요합니다. 먼저 백업을 내려받고 진행할까요?`)) return;
+    try { await backupNow("before-delete"); await S.removeUser(u.id, u.handle); status("삭제됨 · 백업 파일 저장됨", "ok"); render(); } catch (e) { msg.textContent = "실패: " + errText(e); }
+  } } }));
+  card.append(row, msg);
   return card;
 }
 
-// SILVER LAKE → AiRBorN 이전: 운영자 본인 계정 소유의 @silvrki 페이지 생성
+async function renderInvites() {
+  const note = el("input", { type: "text", maxlength: "60", placeholder: "누구에게 (메모)" });
+  const days = el("input", { type: "number", min: "1", max: "90", value: "14" });
+  const out = el("div");
+  app.append(el("section", { class: "ed-card" }, [
+    el("h2", { text: "동료 초대" }),
+    el("p", { class: "ed-muted", text: "초대 링크로 로그인한 사람은 '초대' 표시와 함께 대기 목록에 올라옵니다. 승인은 운영자가 합니다." }),
+    el("div", { class: "ed-grid2" }, [el("label", { class: "ed-f" }, ["메모", note]), el("label", { class: "ed-f" }, ["유효 기간(일)", days])]),
+    el("button", { type: "button", class: "ed-primary ed-wide", text: "초대 링크 만들기", on: { click: async () => {
+      const code = await S.createInvite(note.value.trim(), Math.min(90, Math.max(1, Number(days.value) || 14)));
+      const link = `${location.origin}${BASE}edit/?invite=${code}`;
+      out.innerHTML = ""; out.append(el("p", { class: "ed-muted ed-url", text: link }),
+        el("button", { type: "button", class: "ed-ghost ed-wide", text: "링크 복사", on: { click: () => navigator.clipboard?.writeText(link).then(() => status("초대 링크 복사됨", "ok")) } }));
+      setTimeout(render, 2500);
+    } } }), out]));
+  const list = await S.listInvites();
+  list.sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0)).forEach(i => {
+    const expired = i.expiresAt && i.expiresAt.toMillis() < Date.now();
+    app.append(el("section", { class: "ed-card" }, [el("div", { class: "ed-row" }, [
+      el("h2", { text: i.note || i.id }),
+      el("span", { class: "ed-hint", text: !i.active ? "취소됨" : expired ? "만료" : "유효 · " + i.expiresAt.toDate().toLocaleDateString("ko-KR") + "까지" }),
+      i.active && !expired ? el("button", { type: "button", class: "ed-ghost ed-danger", text: "취소", on: { click: async () => { await S.revokeInvite(i.id); render(); } } }) : null
+    ])]));
+  });
+}
+
+function renderData(users) {
+  const msg = el("p", { class: "ed-muted" });
+  const file = el("input", { type: "file", accept: "application/json,.json", class: "ed-sr" });
+  file.addEventListener("change", async () => {
+    const f = file.files[0]; file.value = "";
+    if (!f) return;
+    try {
+      const data = JSON.parse(await f.text());
+      const n = ["users", "pages", "media", "invites"].reduce((a, c) => a + (data[c] || []).length, 0);
+      if (!confirm(`${f.name} (${data.exportedAt || "?"}) 에서 문서 ${n}개를 복구합니다. 같은 ID의 현재 데이터는 덮어씁니다. 복구 직전 현재 상태를 백업 파일로 먼저 내려받습니다. 진행할까요?`)) return;
+      await backupNow("before-restore");
+      const done = await S.restoreAll(data);
+      msg.textContent = `복구 완료 — 문서 ${done}개`; msg.className = "ed-muted ed-ok";
+    } catch (e) { msg.textContent = "복구 실패: " + errText(e); msg.className = "ed-err"; }
+  });
+  const legacy = Object.values(pages).filter(p => (p.profile && p.profile.avatar) || (p.featured && p.featured.image) || typeof (p.style || {}).bg !== "string");
+  app.append(
+    el("section", { class: "ed-card" }, [el("h2", { text: "백업" }),
+      el("p", { class: "ed-muted", text: `사용자 ${users.length}명 · 페이지 ${Object.keys(pages).length}개 · 이미지·초대 포함 전체를 JSON 파일 하나로 내려받습니다. 내 PC에 보관하세요.` }),
+      el("button", { type: "button", class: "ed-primary ed-wide", text: "지금 백업 내려받기", on: { click: async () => { try { await backupNow(); msg.textContent = "백업 파일 저장됨"; msg.className = "ed-muted ed-ok"; } catch (e) { msg.textContent = "실패: " + errText(e); msg.className = "ed-err"; } } } })]),
+    el("section", { class: "ed-card" }, [el("h2", { text: "복구" }),
+      el("p", { class: "ed-muted", text: "백업 파일을 고르면 그 시점의 데이터로 되돌립니다. 백업 이후에 새로 생긴 문서는 지우지 않습니다." }),
+      el("button", { type: "button", class: "ed-ghost ed-wide", text: "백업 파일로 복구", on: { click: () => file.click() } }), file]),
+    el("section", { class: "ed-card" }, [el("h2", { text: "데이터 구조 v2 변환" }),
+      el("p", { class: "ed-muted", text: legacy.length ? `이미지를 페이지 안에 저장한 예전 형식 ${legacy.length}개 (${legacy.map(p => "@" + p.id).join(", ")}). 변환하면 이미지가 따로 저장돼 무료 전송량을 아낍니다. 변환 전 자동 백업합니다.` : "모든 페이지가 최신 형식입니다." }),
+      legacy.length ? el("button", { type: "button", class: "ed-ghost ed-wide", text: "v2 로 변환", on: { click: async () => {
+        try {
+          await backupNow("before-v2");
+          for (const p of legacy) {
+            const images = { avatar: AB.safeImg(p.profile?.avatar || ""), cover: AB.safeImg(p.featured?.image || ""), bg: "" };
+            const ids = { avatar: await mediaId(images.avatar), cover: await mediaId(images.cover), bg: "" };
+            await S.migrateToV2(p.id, ids, images, AB.normStyle(p.style));
+          }
+          msg.textContent = `변환 완료 — ${legacy.length}개`; msg.className = "ed-muted ed-ok"; setTimeout(render, 800);
+        } catch (e) { msg.textContent = "변환 실패: " + errText(e); msg.className = "ed-err"; }
+      } } }) : null]),
+    importCard(), msg);
+}
+
 function importCard() {
   const msg = el("p", { class: "ed-muted" });
+  if (pages.silvrki) return el("section", { class: "ed-card" }, [el("h2", { text: "SILVER LAKE" }), el("p", { class: "ed-muted", text: "@silvrki 이전 완료. 기존 SILVER LAKE 주소는 그대로 유지됩니다." })]);
   return el("section", { class: "ed-card" }, [
     el("h2", { text: "SILVER LAKE 가져오기" }),
-    el("p", { class: "ed-muted", text: "기존 SILVER LAKE 링크 페이지를 내 계정 소유의 @silvrki 페이지로 만듭니다 (한 번만)." }),
+    el("p", { class: "ed-muted", text: "기존 SILVER LAKE 링크 페이지를 내 계정 소유의 @silvrki 페이지로 만듭니다." }),
     el("button", { type: "button", class: "ed-ghost ed-wide", text: "@silvrki 만들기", on: { click: async () => {
       try {
-        if (await S.pageExists("silvrki")) { msg.textContent = "이미 있습니다."; return; }
         const seed = await fetch("../seed/silvrki.json", { cache: "no-store" }).then(r => r.json());
+        const images = { avatar: seed.profile.avatar || "", cover: seed.featured.image || "", bg: "" };
+        const ids = { avatar: await mediaId(images.avatar), cover: await mediaId(images.cover), bg: "" };
+        const { avatar, ...profile } = seed.profile; const { image, ...featured } = seed.featured;
         await S.ensureOperatorUser(user);
-        await S.approve(user.uid, "silvrki", seed.profile.name, seed);
-        msg.textContent = "완료 — 이제 /edit/ 에서 편집할 수 있습니다."; msg.className = "ed-muted ed-ok";
-      } catch (e) { msg.textContent = "실패: " + (e.code || e.message); msg.className = "ed-err"; }
+        await S.approve(user.uid, "silvrki", profile.name, { published: true, profile, featured, links: seed.links, style: AB.normStyle(seed.style), media: ids }, images);
+        msg.textContent = "완료"; msg.className = "ed-muted ed-ok"; setTimeout(render, 800);
+      } catch (e) { msg.textContent = "실패: " + errText(e); msg.className = "ed-err"; }
     } } }), msg
   ]);
 }

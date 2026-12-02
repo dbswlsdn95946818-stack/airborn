@@ -1,8 +1,9 @@
 rules_version = '2';
-// AiRBorN Firestore 보안 규칙
-// - 운영자: 아래 이메일 목록(구글 계정, 이메일 인증된 것만)
-// - 일반 사용자: 승인된 경우에만, 자기 페이지의 "내용" 필드만 수정
+// AiRBorN Firestore 보안 규칙 v2
+// - 운영자: 아래 이메일 목록 (구글 계정, 이메일 인증된 것만) — 앱 안에서 스스로 얻을 방법 없음
+// - 일반 사용자: 운영자 승인 후, 자기 페이지(pages)·이미지(media)의 허용된 필드만 수정
 // - 브랜드(AiRBorN)·템플릿 구조는 데이터에 존재하지 않음 → 허용 목록 밖의 필드는 저장 자체가 거부됨
+// - 공개 데이터: 공개+활성 페이지와 그 이미지만. 사용자 계정(users)·초대(invites)는 비공개
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -11,46 +12,56 @@ service cloud.firestore {
       return signedIn() && request.auth.token.email_verified == true
         && request.auth.token.email in [__OPERATOR_EMAILS__];
     }
-    function myUser() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
-    function isApproved() {
-      return signedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid))
-        && myUser().status == 'approved';
-    }
+    function userDoc() { return /databases/$(database)/documents/users/$(request.auth.uid); }
+    function myUser() { return get(userDoc()).data; }
+    function isApproved() { return signedIn() && exists(userDoc()) && myUser().status == 'approved'; }
+    function pageOf(h) { return get(/databases/$(database)/documents/pages/$(h)).data; }
+    function isPublic(p) { return p.published == true && p.active == true; }
+
     function handleOk(h) { return h is string && h.matches('^[a-z0-9]([a-z0-9-]{0,22}[a-z0-9])?$'); }
     function strOk(s, max) { return s is string && s.size() <= max; }
+    function hexOk(c) { return c is string && c.matches('^#[0-9a-fA-F]{6}$'); }
     function urlOk(u) { return u is string && u.size() <= 500 && (u == '' || u.matches('^https://[^\\s"<>]+$')); }
-    // 이미지: 빈 값 / data:image/(webp|jpeg|png) / https 주소 (세부 형식은 화면에서 한 번 더 검사)
     function imgOk(s, max) {
       return s is string && s.size() <= max
-        && (s == '' || s.matches('^(data:image/(webp|jpeg|png);base64,|https://).*'));
+        && (s == '' || s.matches('^data:image/(webp|jpeg|png);base64,.*'));
     }
-    function profileOk(p) {
-      return p is map && p.keys().hasOnly(['name', 'bio', 'avatar'])
-        && strOk(p.name, 40) && strOk(p.bio, 200) && imgOk(p.avatar, 120000);
-    }
+    function idOk(s) { return s is string && s.matches('^([a-f0-9]{8,16}[.](webp|jpg|png))?$'); }
+
+    function profileOk(p) { return p is map && p.keys().hasOnly(['name', 'bio']) && strOk(p.name, 40) && strOk(p.bio, 200); }
     function featuredOk(f) {
-      return f is map && f.keys().hasOnly(['enabled', 'title', 'subtitle', 'url', 'image'])
-        && f.enabled is bool && strOk(f.title, 60) && strOk(f.subtitle, 80) && urlOk(f.url) && imgOk(f.image, 450000);
+      return f is map && f.keys().hasOnly(['enabled', 'title', 'subtitle', 'url'])
+        && f.enabled is bool && strOk(f.title, 60) && strOk(f.subtitle, 80) && urlOk(f.url);
     }
     function styleOk(s) {
-      return s is map && s.keys().hasOnly(['accent', 'glow'])
-        && s.accent in ['emerald', 'silver', 'ice', 'violet', 'rose', 'amber', 'mint', 'white'] && s.glow is bool;
+      return s is map && s.keys().hasOnly(['bg', 'bg2', 'text', 'accent', 'button', 'shape', 'glow', 'overlay'])
+        && hexOk(s.bg) && hexOk(s.bg2) && hexOk(s.text) && hexOk(s.accent)
+        && s.button in ['glass', 'solid', 'outline'] && s.shape in ['rounded', 'pill', 'square']
+        && s.glow is bool && s.overlay is int && s.overlay >= 0 && s.overlay <= 90;
     }
+    function mediaIdsOk(m) { return m is map && m.keys().hasOnly(['avatar', 'cover', 'bg']) && idOk(m.avatar) && idOk(m.cover) && idOk(m.bg); }
     function linksOk(l) { return l is list && l.size() <= 30; }
+    function ownsHandle(h) {
+      return isApproved() && myUser().handle == h && pageOf(h).owner == request.auth.uid && pageOf(h).active == true;
+    }
 
-    // ---------------- 사용자 계정 ----------------
+    // ---------------- 사용자 계정 (비공개) ----------------
     match /users/{uid} {
-      allow read: if signedIn() && (request.auth.uid == uid || isOperator());
+      allow get: if signedIn() && (request.auth.uid == uid || isOperator());
       allow list: if isOperator();
-      // 본인 신청: 반드시 '대기' 상태로만 생성 가능 (스스로 승인 불가)
+      // 본인 신청: 반드시 '대기' 상태로만 생성 (스스로 승인·주소 배정 불가)
       allow create: if isOperator() || (
         signedIn() && request.auth.uid == uid
-        && request.resource.data.keys().hasOnly(['email', 'name', 'requestedHandle', 'status', 'handle', 'createdAt'])
+        && request.resource.data.keys().hasOnly(['email', 'name', 'requestedHandle', 'status', 'handle', 'createdAt', 'inviteCode'])
         && request.resource.data.status == 'pending' && request.resource.data.handle == null
         && request.resource.data.email == request.auth.token.email
         && strOk(request.resource.data.name, 40) && handleOk(request.resource.data.requestedHandle)
-        && request.resource.data.createdAt == request.time);
-      // 본인은 대기 중일 때 이름·희망 주소만 수정. 상태·주소 배정은 운영자만
+        && request.resource.data.createdAt == request.time
+        && (!('inviteCode' in request.resource.data) || (
+              request.resource.data.inviteCode is string
+              && exists(/databases/$(database)/documents/invites/$(request.resource.data.inviteCode))
+              && get(/databases/$(database)/documents/invites/$(request.resource.data.inviteCode)).data.active == true)));
+      // 본인은 대기 중일 때 이름·희망 주소만 수정
       allow update: if isOperator() || (
         signedIn() && request.auth.uid == uid && resource.data.status == 'pending'
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'requestedHandle'])
@@ -58,23 +69,40 @@ service cloud.firestore {
       allow delete: if isOperator();
     }
 
-    // ---------------- 링크 페이지 ----------------
+    // ---------------- 초대 (비공개 · 코드를 아는 로그인 사용자만 단건 확인) ----------------
+    match /invites/{code} {
+      allow get: if signedIn();
+      allow list, create, update, delete: if isOperator();
+    }
+
+    // ---------------- 링크 페이지 (공개 데이터) ----------------
     match /pages/{handle} {
-      // 공개+활성 페이지는 누구나 읽기 / 비공개는 주인과 운영자만
-      allow get: if (resource.data.published == true && resource.data.active == true)
-        || (signedIn() && resource.data.owner == request.auth.uid) || isOperator();
-      allow list: if isOperator() || (resource.data.published == true && resource.data.active == true);
-      // 페이지 생성·삭제·주인 변경·활성 상태는 운영자만
+      allow get: if isPublic(resource.data) || (signedIn() && resource.data.owner == request.auth.uid) || isOperator();
+      allow list: if isOperator() || isPublic(resource.data);
+      // 생성·삭제·주인 변경·활성 상태는 운영자만
       allow create, delete: if isOperator() && handleOk(handle);
       allow update: if isOperator() || (
-        isApproved() && resource.data.owner == request.auth.uid && myUser().handle == handle
-        && resource.data.active == true
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['published', 'profile', 'featured', 'links', 'style', 'updatedAt'])
+        ownsHandle(handle) && resource.data.owner == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['published', 'profile', 'featured', 'links', 'style', 'media', 'updatedAt'])
         && request.resource.data.published is bool
         && profileOk(request.resource.data.profile)
         && featuredOk(request.resource.data.featured)
         && linksOk(request.resource.data.links)
         && styleOk(request.resource.data.style)
+        && mediaIdsOk(request.resource.data.media)
+        && request.resource.data.updatedAt == request.time);
+    }
+
+    // ---------------- 페이지 이미지 (공개 페이지의 것만 공개) ----------------
+    match /media/{handle} {
+      allow get: if isOperator() || isPublic(pageOf(handle)) || (signedIn() && pageOf(handle).owner == request.auth.uid);
+      allow list, delete: if isOperator();
+      allow create, update: if isOperator() || (
+        ownsHandle(handle)
+        && request.resource.data.keys().hasOnly(['avatar', 'cover', 'bg', 'updatedAt'])
+        && imgOk(request.resource.data.avatar, 120000)
+        && imgOk(request.resource.data.cover, 450000)
+        && imgOk(request.resource.data.bg, 320000)
         && request.resource.data.updatedAt == request.time);
     }
 

@@ -180,3 +180,39 @@ body.no-glow .lake { display: none; }
 .bio { margin: 12px auto 0; max-width: 34ch; color: var(--silver-dim); font-size: 13.5px; line-height: 1.55; white-space: pre-line; }
 .card.no-link { cursor: default; }
 .empty-page { text-align: center; color: var(--silver-dim); margin-top: 40px; font-size: 13px; }
+
+/* ---------- v2 user style (values only; structure fixed) ---------- */
+body.ab-themed {
+  background: linear-gradient(180deg, var(--bg) 0%, var(--bg2, var(--bg)) 100%) fixed;
+  --silver-dim: rgba(var(--text-rgb, 214, 222, 219), .62);
+  --line: rgba(var(--text-rgb, 214, 222, 219), .16);
+  --line-hi: rgba(var(--text-rgb, 214, 222, 219), .38);
+}
+body.ab-themed.has-bg-image {
+  background-image: linear-gradient(rgba(0,0,0,var(--overlay, .6)), rgba(0,0,0,var(--overlay, .6))), var(--bg-image);
+  background-size: cover; background-position: center; background-attachment: scroll;
+}
+body.ab-themed .name { background: none; -webkit-background-clip: border-box; background-clip: border-box; color: var(--silver); }
+body.ab-themed .card .title { color: #f1f4f3; }
+/* buttons */
+body.btn-solid .btn { background: var(--emerald); border-color: transparent; color: #071510; }
+body.btn-solid .btn .ic, body.btn-solid .btn .arrow { color: #071510; opacity: .8; }
+body.btn-outline .btn { background: transparent; border: 1.5px solid rgba(var(--em-rgb), .7); color: var(--silver); }
+body.btn-outline .btn .ic { color: var(--emerald); }
+body.btn-glass .btn { background: rgba(var(--text-rgb, 214, 222, 219), .05); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
+body.shape-pill .btn { border-radius: 999px; }
+body.shape-square .btn { border-radius: 4px; }
+body.shape-square .card { border-radius: 6px; }
+
+/* ---------- brand protection: own background + fixed colors on any user theme ---------- */
+.ab-badge span, .ab-foot-pill {
+  background: rgba(10, 12, 12, .72) !important; color: #e8eceb !important;
+  border: 1px solid rgba(232, 236, 235, .26) !important;
+  display: inline-flex !important; visibility: visible !important; opacity: 1 !important;
+  filter: none !important; transform: none !important; clip-path: none !important;
+  -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+}
+.ab-foot { margin-top: 44px; text-align: center; display: block !important; visibility: visible !important; }
+.ab-foot-pill { align-items: center; gap: 6px; height: 30px; padding: 0 14px; border-radius: 999px;
+  font: 400 10.5px/1 var(--font); letter-spacing: .2em; color: #b9c1bf !important; }
+.ab-foot-pill b { color: #e8eceb !important; font-weight: 600; letter-spacing: .3em; }

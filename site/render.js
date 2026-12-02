@@ -1,21 +1,29 @@
-/* AiRBorN template renderer — shared by public pages and the editor preview.
- * Users control CONTENT only (profile, featured image, links, accent preset).
- * The AiRBorN badge and footer are created here, from code, with fixed styling:
- * nothing in user data can change, hide or replace them.
+/* AiRBorN template renderer (v2) — shared by public pages and the editor preview.
+ * Users control CONTENT and STYLE VALUES (colors, background, button look).
+ * The template structure and the AiRBorN badge/footer are created here, from code:
+ *  - brand text is a constant, never read from data
+ *  - brand elements carry their own fixed background + colors (!important in CSS),
+ *    so no user color/background can hide them
  */
 (function () {
   "use strict";
 
-  var BRAND = "AiRBorN"; // fixed — not read from data
-
-  var ACCENTS = {
-    emerald: "#3fe0a8", silver: "#d6dedb", ice: "#8fd3ff", violet: "#b9a4ff",
-    rose: "#ff9ec7", amber: "#ffc46b", mint: "#9ff0d4", white: "#f2f4f3"
+  var BRAND = "AiRBorN";
+  var HEX = /^#[0-9a-fA-F]{6}$/;
+  var MEDIA_ID = /^[a-f0-9]{8,16}\.(webp|jpg|png)$/;
+  var DEFAULT_STYLE = { bg: "#060807", bg2: "#060807", text: "#d6dedb", accent: "#3fe0a8", button: "glass", shape: "rounded", glow: true, overlay: 60 };
+  var ACCENTS = { emerald: "#3fe0a8", silver: "#d6dedb", ice: "#8fd3ff", violet: "#b9a4ff", rose: "#ff9ec7", amber: "#ffc46b", mint: "#9ff0d4", white: "#f2f4f3" };
+  var PRESETS = {
+    "silver lake": { bg: "#060807", bg2: "#060807", text: "#d6dedb", accent: "#3fe0a8" },
+    "midnight":    { bg: "#05070d", bg2: "#0c1222", text: "#d8def0", accent: "#8fd3ff" },
+    "violet haze": { bg: "#08060d", bg2: "#140c22", text: "#e2dcf2", accent: "#b9a4ff" },
+    "ember":       { bg: "#0b0706", bg2: "#1a0e08", text: "#f0e2d6", accent: "#ffc46b" },
+    "rose dusk":   { bg: "#0b0608", bg2: "#1c0c14", text: "#f2dce6", accent: "#ff9ec7" },
+    "fog":         { bg: "#e9ecea", bg2: "#cfd5d2", text: "#1c2321", accent: "#0b6b4f" }
   };
 
   var ICONS = {
     wave: '<path d="M2 12h2M6 8v8M10 5v14M14 8v8M18 10v4M22 12h-2"/>',
-    disc: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/>',
     frame: '<rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.3" cy="6.7" r=".6" fill="currentColor"/>',
     play: '<rect x="2.5" y="5" width="19" height="14" rx="4"/><path d="M10 9.2v5.6l4.6-2.8z" fill="currentColor" stroke="none"/>',
     chat: '<path d="M4 5h16v11H9l-5 4z"/><path d="M8.5 10.5h.01M12 10.5h.01M15.5 10.5h.01" stroke-width="2.4"/>',
@@ -39,8 +47,7 @@
     return safeUrl(u);
   }
   function iconFor(url) {
-    try { var h = new URL(url).hostname.replace(/^www\./, ""); }
-    catch (e) { return "link"; }
+    var h; try { h = new URL(url).hostname.replace(/^www\./, ""); } catch (e) { return "link"; }
     for (var i = 0; i < HOST_ICON.length; i++) if (HOST_ICON[i][0].test(h)) return HOST_ICON[i][1];
     return "link";
   }
@@ -54,14 +61,52 @@
     return e;
   }
   function clip(s, n) { s = typeof s === "string" ? s : ""; return s.length > n ? s.slice(0, n) : s; }
+  function rgb(hex) { return [1, 3, 5].map(function (i) { return parseInt(hex.substr(i, 2), 16); }).join(", "); }
 
-  function applyStyle(style) {
-    style = style || {};
-    var hex = ACCENTS[style.accent] || ACCENTS.emerald;
-    var r = document.documentElement.style;
-    r.setProperty("--emerald", hex);
-    r.setProperty("--em-rgb", [1, 3, 5].map(function (i) { return parseInt(hex.substr(i, 2), 16); }).join(", "));
-    document.body.classList.toggle("no-glow", style.glow === false);
+  /** v1(accent 이름) → v2(직접 색) 호환 */
+  function normStyle(s) {
+    s = s || {};
+    var o = {};
+    for (var k in DEFAULT_STYLE) o[k] = DEFAULT_STYLE[k];
+    if (typeof s.accent === "string") o.accent = HEX.test(s.accent) ? s.accent : (ACCENTS[s.accent] || o.accent);
+    ["bg", "bg2", "text"].forEach(function (k) { if (HEX.test(s[k] || "")) o[k] = s[k]; });
+    if (["glass", "solid", "outline"].indexOf(s.button) > -1) o.button = s.button;
+    if (["rounded", "pill", "square"].indexOf(s.shape) > -1) o.shape = s.shape;
+    if (typeof s.glow === "boolean") o.glow = s.glow;
+    if (typeof s.overlay === "number" && s.overlay >= 0 && s.overlay <= 90) o.overlay = Math.round(s.overlay);
+    return o;
+  }
+
+  function applyStyle(style, bgUrl) {
+    var s = normStyle(style), r = document.documentElement.style, b = document.body;
+    r.setProperty("--bg", s.bg); r.setProperty("--bg2", s.bg2);
+    r.setProperty("--silver", s.text); r.setProperty("--text-rgb", rgb(s.text));
+    r.setProperty("--emerald", s.accent); r.setProperty("--em-rgb", rgb(s.accent));
+    r.setProperty("--overlay", String(s.overlay / 100));
+    ["btn-glass", "btn-solid", "btn-outline", "shape-rounded", "shape-pill", "shape-square"].forEach(function (c) { b.classList.remove(c); });
+    b.classList.add("btn-" + s.button, "shape-" + s.shape, "ab-themed");
+    b.classList.toggle("no-glow", !s.glow);
+    b.classList.toggle("has-bg-image", !!bgUrl);
+    if (bgUrl) b.style.setProperty("--bg-image", 'url("' + bgUrl.replace(/["\\]/g, "") + '")');
+    else b.style.removeProperty("--bg-image");
+    return s;
+  }
+
+  /** 이미지 주소 결정: ① 편집기 미리보기 데이터 ② v1 인라인 ③ 정적 캐시(/airborn/<h>/m/<id>) → 실패 시 opts.onMissing() */
+  function imageSrc(kind, page, opts) {
+    var m = opts.media || {};
+    if (safeImg(m[kind])) return safeImg(m[kind]);
+    var legacy = kind === "avatar" ? (page.profile || {}).avatar : kind === "cover" ? (page.featured || {}).image : "";
+    if (safeImg(legacy)) return safeImg(legacy);
+    var id = (page.media || {})[kind];
+    if (opts.handle && MEDIA_ID.test(id || "")) return (opts.root || "/airborn/") + opts.handle + "/m/" + id;
+    return "";
+  }
+  function withFallback(img, kind, opts) {
+    img.addEventListener("error", function once() {
+      img.removeEventListener("error", once);
+      if (opts.onMissing) opts.onMissing(kind, function (url) { if (url) img.src = url; else img.removeAttribute("src"); });
+    });
   }
 
   function brandBadge() {
@@ -74,21 +119,28 @@
   function brandFooter() {
     var f = el("footer", "ab-foot");
     f.setAttribute("data-brand", "airborn");
-    f.appendChild(document.createTextNode("powered by "));
-    f.appendChild(el("b", null, BRAND));
+    var pill = el("span", "ab-foot-pill");
+    pill.appendChild(document.createTextNode("powered by "));
+    pill.appendChild(el("b", null, BRAND));
+    f.appendChild(pill);
     return f;
   }
 
   /**
    * render(root, page, opts)
-   *  page: { profile:{name,bio,avatar}, featured:{title,subtitle,url,image,enabled}, links:[{id,title,url,enabled,order}], style:{accent,glow} }
-   *  opts.preview: show links without URL as dashed placeholders (editor only)
+   *  opts: preview(bool) · handle · root("/airborn/") · base(assets prefix) · media{avatar,cover,bg}(data URLs, editor) · onMissing(kind, cb)
    */
   function render(root, page, opts) {
     opts = opts || {};
     page = page || {};
     var p = page.profile || {};
-    applyStyle(page.style);
+    var bgUrl = imageSrc("bg", page, opts);
+    if (bgUrl && !/^data:/.test(bgUrl) && opts.onMissing) {  // 정적 배경 이미지 존재 확인 → 없으면 원본 데이터
+      var probe = new Image();
+      probe.onerror = function () { opts.onMissing("bg", function (u) { if (u) applyStyle(page.style, u); }); };
+      probe.src = bgUrl;
+    }
+    applyStyle(page.style, bgUrl);
     root.innerHTML = "";
 
     var lake = el("div", "lake"); lake.setAttribute("aria-hidden", "true");
@@ -98,18 +150,20 @@
     var hero = el("header", "hero");
     var av = el("img", "mark");
     av.alt = ""; av.width = 72; av.height = 72;
-    av.src = safeImg(p.avatar) || (opts.base || "") + "assets/default-avatar.svg";
+    var avSrc = imageSrc("avatar", page, opts);
+    if (avSrc) { withFallback(av, "avatar", opts); av.src = avSrc; }
+    else av.src = (opts.base || "") + "assets/default-avatar.svg";
     hero.appendChild(av);
     hero.appendChild(el("h1", "name", clip(p.name, 40) || "Untitled"));
     if (p.bio) hero.appendChild(el("p", "bio", clip(p.bio, 200)));
     main.appendChild(hero);
 
     var f = page.featured || {};
-    var fImg = safeImg(f.image), fUrl = safeUrl(f.url);
+    var fImg = imageSrc("cover", page, opts), fUrl = safeUrl(f.url);
     if (f.enabled !== false && (fImg || f.title)) {
       var card = el(fUrl ? "a" : "div", "card" + (fUrl ? "" : " no-link"));
       if (fUrl) { card.href = fUrl; card.target = "_blank"; card.rel = "noopener noreferrer"; card.dataset.id = "featured"; }
-      if (fImg) { var im = el("img", "art"); im.src = fImg; im.alt = ""; im.loading = "lazy"; card.appendChild(im); }
+      if (fImg) { var im = el("img", "art"); im.alt = ""; im.loading = "lazy"; withFallback(im, "cover", opts); im.src = fImg; card.appendChild(im); }
       else card.appendChild(el("div", "art gen"));
       var meta = el("div", "meta");
       if (f.title) meta.appendChild(el("div", "title", clip(f.title, 60)));
@@ -145,7 +199,6 @@
     root.appendChild(lake);
     root.appendChild(main);
 
-    // entrance animation (respects reduced motion via CSS)
     var i = 0;
     main.querySelectorAll(".ab-badge, .hero, .card, .btn, .ab-foot").forEach(function (n) {
       n.classList.add("fade"); n.style.setProperty("--i", i++);
@@ -153,5 +206,6 @@
     return main;
   }
 
-  window.AiRBorN = { render: render, ACCENTS: ACCENTS, safeUrl: safeUrl, safeImg: safeImg, iconFor: iconFor, BRAND: BRAND };
+  window.AiRBorN = { render: render, normStyle: normStyle, DEFAULT_STYLE: DEFAULT_STYLE, ACCENTS: ACCENTS, PRESETS: PRESETS,
+    safeUrl: safeUrl, safeImg: safeImg, iconFor: iconFor, BRAND: BRAND, MEDIA_ID: MEDIA_ID };
 })();

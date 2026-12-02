@@ -8,7 +8,7 @@ site/ → _site/ 복사 후, 공개된 사용자마다 _site/<handle>/index.html
 
 사용: python tools/build_site.py [--fixture pages.json]   (fixture: 테스트용 오프라인 데이터)
 """
-import base64, html, io, json, os, re, shutil, sys, urllib.request
+import base64, hashlib, html, io, json, os, re, shutil, sys, urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "site")
@@ -55,13 +55,42 @@ def fetch_pages(pid):
     return pages
 
 
+def fetch_media(pid, h):
+    url = f"https://firestore.googleapis.com/v1/projects/{pid}/databases/(default)/documents/media/{h}"
+    try:
+        with urllib.request.urlopen(url, timeout=30) as r:
+            return {k: dec(v) for k, v in json.load(r).get("fields", {}).items()}
+    except Exception:
+        return {}
+
+
+DATA_RE = re.compile(r"^data:image/(webp|jpeg|png);base64,([A-Za-z0-9+/=]+)$")
+ID_RE = re.compile(r"^([a-f0-9]{8,16})\.(webp|jpg|png)$")
+
+
+def write_media(page, media, d):
+    """페이지의 이미지 ID(내용 해시)와 실제 데이터가 일치할 때만 정적 파일로 저장 → /<handle>/m/<id>"""
+    n = 0
+    for kind, mid in (page.get("media") or {}).items():
+        m, data = ID_RE.match(mid or ""), media.get(kind) or ""
+        if not m or not DATA_RE.match(data):
+            continue
+        if hashlib.sha256(data.encode()).hexdigest()[:len(m.group(1))] != m.group(1):
+            continue  # 저장 도중 등 불일치 → 브라우저가 Firestore 원본으로 대체
+        os.makedirs(os.path.join(d, "m"), exist_ok=True)
+        open(os.path.join(d, "m", mid), "wb").write(base64.b64decode(DATA_RE.match(data).group(2)))
+        n += 1
+    return n
+
+
 def og_image(page, dest):
     """대표 이미지 > 프로필 사진 순으로 1200x630 JPEG 생성. 없으면 None"""
     try:
         from PIL import Image
     except ImportError:
         return None
-    for src in ((page.get("featured") or {}).get("image"), (page.get("profile") or {}).get("avatar")):
+    med = page.get("_media") or {}
+    for src in (med.get("cover"), (page.get("featured") or {}).get("image"), med.get("avatar"), (page.get("profile") or {}).get("avatar")):
         m = re.match(r"^data:image/(webp|jpeg|png);base64,([A-Za-z0-9+/=]+)$", src or "")
         if not m:
             continue
@@ -129,6 +158,9 @@ def main():
             continue
         d = os.path.join(OUT, h)
         os.makedirs(d, exist_ok=True)
+        if "_media" not in page:
+            page["_media"] = fetch_media(pid, h) if pid else {}
+        write_media(page, page["_media"], d)
         page["_og"] = og_image(page, os.path.join(d, "og.jpg"))
         open(os.path.join(d, "index.html"), "w", encoding="utf-8").write(shell(index_html, h, page, site_url))
         n += 1

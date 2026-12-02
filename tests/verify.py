@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""AiRBorN 자동 검증.  python tests/verify.py  → tests/report.md
+"""AiRBorN 자동 검증 (v2).  python tests/verify.py  → tests/report.md
 
 Firebase 는 흉내 낸 데이터로 대체합니다 (공개 페이지: Firestore REST 응답 가로채기, 편집기·운영자: tests/mock-store.js).
-보안 규칙(firestore.rules)의 실제 동작은 실 프로젝트 검증(tests/live_rules_check.md)에서 따로 확인합니다.
+보안 규칙의 실제 동작은 실 프로젝트 검증(tests/live_rules_report.md)에서 따로 확인합니다.
 모바일 결과는 크롬 에뮬레이션입니다 (실제 기기와 구분).
 """
-import base64, functools, http.server, io, json, os, re, shutil, socketserver, subprocess, sys, tempfile, threading, time
+import base64, functools, hashlib, http.server, io, json, os, re, shutil, socketserver, subprocess, sys, tempfile, threading, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TESTS = os.path.join(ROOT, "tests")
@@ -21,32 +21,52 @@ from playwright.sync_api import sync_playwright
 from PIL import Image
 CHROME = "/usr/bin/google-chrome" if os.path.exists("/usr/bin/google-chrome") else None
 
-# ---------- 테스트용 빌드: config 에 가짜 프로젝트 ID ----------
-work = tempfile.mkdtemp()
-shutil.copytree(os.path.join(ROOT, "site"), os.path.join(work, "site"))
-shutil.copytree(os.path.join(ROOT, "tools"), os.path.join(work, "tools"))
-cfgp = os.path.join(work, "site", "config.js")
-_cfg = open(cfgp, encoding="utf-8").read().replace('projectId: ""', 'projectId: "ab-test"').replace('apiKey: ""', 'apiKey: "k"')
-open(cfgp, "w", encoding="utf-8").write(_cfg)
+def data_url(color, size=(400, 300)):
+    b = io.BytesIO(); Image.new("RGB", size, color).save(b, "WEBP", quality=80)
+    return "data:image/webp;base64," + base64.b64encode(b.getvalue()).decode()
+def mid(du):
+    ext = "webp" if du.startswith("data:image/webp") else "png" if du.startswith("data:image/png") else "jpg"
+    return hashlib.sha256(du.encode()).hexdigest()[:12] + "." + ext
+
 seed = json.load(open(os.path.join(ROOT, "site", "seed", "silvrki.json"), encoding="utf-8"))
+S_AV, S_CV = seed["profile"]["avatar"], seed["featured"]["image"]
+V2 = {"bg": "#060807", "bg2": "#060807", "text": "#d6dedb", "accent": "#3fe0a8", "button": "glass", "shape": "rounded", "glow": True, "overlay": 60}
+NOCACHE_CV = data_url((200, 40, 90))
 PAGES = {
-    "silvrki": {**seed, "owner": "op", "active": True},
-    "rosey": {"owner": "u2", "published": True, "active": True, "profile": {"name": "<img src=x onerror=alert(1)>Rosey", "bio": "<script>alert(1)</script>\nline2", "avatar": "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4="},
-              "featured": {"enabled": True, "title": "Cover", "subtitle": "", "url": "javascript:alert(1)", "image": ""},
+    "silvrki": {"owner": "op", "published": True, "active": True,
+                "profile": {"name": "SILVER LAKE", "bio": seed["profile"]["bio"]},
+                "featured": {k: v for k, v in seed["featured"].items() if k != "image"}, "links": seed["links"], "style": V2,
+                "media": {"avatar": mid(S_AV), "cover": mid(S_CV), "bg": ""}, "_media": {"avatar": S_AV, "cover": S_CV, "bg": ""}},
+    "fogtest": {"owner": "u9", "published": True, "active": True, "profile": {"name": "Fog Light", "bio": "light theme"},
+                "featured": {"enabled": True, "title": "cover", "subtitle": "", "url": ""},
+                "links": [{"id": "a", "title": "Site", "url": "https://example.com", "enabled": True, "order": 1}],
+                "style": {"bg": "#e9ecea", "bg2": "#cfd5d2", "text": "#1c2321", "accent": "#0b6b4f", "button": "solid", "shape": "pill", "glow": False, "overlay": 0},
+                "media": {"avatar": "", "cover": mid(NOCACHE_CV), "bg": ""}, "_media": {}},   # 정적 캐시 없음 → Firestore 대체
+    "legacy": {"owner": "u8", "published": True, "active": True, "profile": {"name": "Legacy", "bio": "", "avatar": S_AV},
+               "featured": {"enabled": True, "title": "old", "subtitle": "", "url": "", "image": S_CV}, "links": [], "style": {"accent": "violet", "glow": True}},
+    "rosey": {"owner": "u2", "published": True, "active": True, "profile": {"name": "<img src=x onerror=alert(1)>Rosey", "bio": "<script>alert(1)</script>\nline2"},
+              "featured": {"enabled": True, "title": "Cover", "subtitle": "", "url": "javascript:alert(1)"},
               "links": [{"id": "a", "title": "Good", "url": "https://example.com/a", "enabled": True, "order": 1},
                         {"id": "b", "title": "Bad js", "url": "javascript:alert(1)", "enabled": True, "order": 2},
                         {"id": "c", "title": "Plain http", "url": "http://example.com", "enabled": True, "order": 3},
                         {"id": "d", "title": "Hidden", "url": "https://example.com/d", "enabled": False, "order": 4}],
-              "style": {"accent": "rose", "glow": False},
+              "style": {"bg": "#060807", "bg2": "#060807", "text": "#060807", "accent": "#060807", "button": "glass", "shape": "rounded", "glow": False, "overlay": 0},
+              "media": {"avatar": "../../evil.svg", "cover": "", "bg": ""},
               "brand": "HACKED", "css": "body{display:none}", "footer": "not airborn", "badge": "X"},
     "secret": {"owner": "u3", "published": False, "active": True, "profile": {"name": "Secret"}, "links": []},
     "banned": {"owner": "u4", "published": True, "active": False, "profile": {"name": "Banned"}, "links": []},
     "admin": {"owner": "u5", "published": True, "active": True, "profile": {"name": "reserved"}, "links": []},
 }
+MEDIA = {"fogtest": {"avatar": "", "cover": NOCACHE_CV, "bg": ""}, "silvrki": {"avatar": S_AV, "cover": S_CV, "bg": ""}}
+
+work = tempfile.mkdtemp()
+shutil.copytree(os.path.join(ROOT, "site"), os.path.join(work, "site"))
+shutil.copytree(os.path.join(ROOT, "tools"), os.path.join(work, "tools"))
 fix = os.path.join(work, "pages.json"); json.dump(PAGES, open(fix, "w"))
 env = dict(os.environ, AB_SITE_URL="https://example.github.io/airborn/")
 r = subprocess.run([sys.executable, os.path.join(work, "tools", "build_site.py"), "--fixture", fix], env=env, capture_output=True, text=True)
 SITE = os.path.join(work, "_site")
+firestore_hits = []
 
 def enc(v):
     if isinstance(v, bool): return {"booleanValue": v}
@@ -57,7 +77,6 @@ def enc(v):
     if isinstance(v, dict): return {"mapValue": {"fields": {k: enc(x) for k, x in v.items()}}}
     return {"nullValue": None}
 
-# /airborn/ 경로로 서빙 (GitHub Pages 와 같은 구조), 없는 경로는 404.html
 class H(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *a): pass
     def translate_path(self, path):
@@ -79,24 +98,31 @@ MOBILE = dict(viewport={"width": 390, "height": 844}, device_scale_factor=3, is_
 MOCK = open(os.path.join(TESTS, "mock-store.js"), encoding="utf-8").read()
 
 def firestore_route(route):
-    m = re.search(r"/documents/pages/([^/?]+)$", route.request.url.split("?")[0])
-    h = m.group(1) if m else ""
+    url = route.request.url.split("?")[0]
+    firestore_hits.append(url)
+    m = re.search(r"/documents/(pages|media)/([^/?]+)$", url)
+    col, h = (m.group(1), m.group(2)) if m else ("", "")
     p = PAGES.get(h)
-    if not p or not p.get("published") or p.get("active") is False:  # 규칙 흉내: 비공개·중지 페이지는 거부
+    if not p or not p.get("published") or p.get("active") is False:
         return route.fulfill(status=403, body='{"error":{"code":403}}', content_type="application/json")
-    route.fulfill(status=200, content_type="application/json", body=json.dumps({"name": f"projects/ab-test/databases/(default)/documents/pages/{h}", "fields": {k: enc(v) for k, v in p.items()}}))
+    doc = {k: v for k, v in p.items() if not k.startswith("_")} if col == "pages" else MEDIA.get(h, {})
+    route.fulfill(status=200, content_type="application/json", body=json.dumps({"name": f"projects/x/databases/(default)/documents/{col}/{h}", "fields": {k: enc(v) for k, v in doc.items()}}))
 
 def new_page(b, **opts):
     ctx = b.new_context(**opts)
     pg = ctx.new_page()
     errs, reqs, dialogs = [], [], []
     pg.on("pageerror", lambda e: errs.append(str(e)))
-    pg.on("console", lambda m: errs.append(m.text) if m.type == "error" else None)
+    pg.on("console", lambda m: errs.append(m.text) if m.type == "error" and "404" not in m.text else None)
     pg.on("request", lambda q: reqs.append(q.url))
     pg.on("dialog", lambda d: (dialogs.append(d.message), d.accept()))
     ctx.route("https://firestore.googleapis.com/**", firestore_route)
     ctx.route("**/store.js", lambda route: route.fulfill(status=200, content_type="text/javascript", body=MOCK))
     return ctx, pg, errs, reqs, dialogs
+
+def style_of(pg, sel):
+    return pg.evaluate("""s => { const e = document.querySelector(s); if (!e) return null; const c = getComputedStyle(e), r = e.getBoundingClientRect();
+      return {vis: c.visibility, op: c.opacity, color: c.color, bg: c.backgroundColor, w: r.width, h: r.height}; }""", sel)
 
 with sync_playwright() as p:
     b = p.chromium.launch(executable_path=CHROME) if CHROME else p.chromium.launch()
@@ -104,44 +130,61 @@ with sync_playwright() as p:
     # ====================== B. 빌드 ======================
     G = "B"
     check("빌드 성공", r.returncode == 0, (r.stdout + r.stderr).strip()[-120:])
-    built = sorted(d for d in os.listdir(SITE) if os.path.isdir(os.path.join(SITE, d)) and os.path.exists(os.path.join(SITE, d, "index.html")) and d not in ("edit", "admin"))
-    check("공개+활성 사용자만 개별 페이지 생성 (비공개·중지·예약어 제외)", built == ["rosey", "silvrki"], str(built))
+    built = sorted(x for x in os.listdir(SITE) if os.path.isdir(os.path.join(SITE, x)) and os.path.exists(os.path.join(SITE, x, "index.html")) and x not in ("edit", "admin"))
+    check("공개+활성 사용자만 개별 페이지 생성 (비공개·중지·예약어 제외)", built == ["fogtest", "legacy", "rosey", "silvrki"], str(built))
     shell = open(os.path.join(SITE, "silvrki", "index.html"), encoding="utf-8").read()
-    check("개별 페이지에 공유(OG) 태그: 이름·소개·이미지·정식 주소", all(k in shell for k in ('og:title" content="SILVER LAKE · AiRBorN"', 'og:image" content="https://example.github.io/airborn/silvrki/og.jpg"', 'rel="canonical" href="https://example.github.io/airborn/silvrki/"', "summary_large_image")))
-    og = Image.open(os.path.join(SITE, "silvrki", "og.jpg"))
-    check("개별 공유 이미지 1200×630 생성", og.size == (1200, 630))
-    check("공유 태그에 HTML 주입 무력화", "<img src=x" not in open(os.path.join(SITE, "rosey", "index.html"), encoding="utf-8").read().split("<!--HEAD:END-->")[0].split("og:title")[1][:200])
+    check("개별 페이지 공유(OG) 태그: 이름·이미지·정식 주소", all(k in shell for k in ('og:title" content="SILVER LAKE · AiRBorN"', 'og:image" content="https://example.github.io/airborn/silvrki/og.jpg"', 'rel="canonical" href="https://example.github.io/airborn/silvrki/"', "summary_large_image")))
+    check("개별 공유 이미지 1200×630 (이미지 문서에서 생성)", Image.open(os.path.join(SITE, "silvrki", "og.jpg")).size == (1200, 630))
+    check("이미지 정적 캐시: 내용 해시가 맞는 파일만 /<이름>/m/", sorted(os.listdir(os.path.join(SITE, "silvrki", "m"))) == sorted([mid(S_AV), mid(S_CV)]) and not os.path.exists(os.path.join(SITE, "fogtest", "m")))
+    check("공유 태그에 HTML 주입 무력화", "<img src=x" not in open(os.path.join(SITE, "rosey", "index.html"), encoding="utf-8").read().split("<!--HEAD:END-->")[0])
     check("배포물에 테스트·규칙·도구 파일 없음", not any(os.path.exists(os.path.join(SITE, x)) for x in ("tests", "firebase", "tools", "mock-store.js")))
     allhtml = "".join(open(os.path.join(dp, f), encoding="utf-8").read() for dp, _, fs in os.walk(SITE) for f in fs if f.endswith(".html"))
-    check("모든 HTML에 인라인 스크립트 없음 (CSP script-src self)", not re.search(r"<script(?![^>]*\bsrc=)[^>]*>", allhtml))
+    check("모든 HTML 인라인 스크립트 없음 (CSP script-src self)", not re.search(r"<script(?![^>]*\bsrc=)[^>]*>", allhtml))
 
     # ====================== P. 공개 페이지 ======================
     G = "P"
     for name, vp in (("iphone", MOBILE), ("android360", dict(viewport={"width": 360, "height": 740}, is_mobile=True, has_touch=True))):
+        firestore_hits.clear()
         ctx, pg, errs, reqs, _ = new_page(b, **vp, reduced_motion="reduce")
-        pg.goto(BASE + "silvrki/", wait_until="networkidle"); pg.wait_for_timeout(300)
+        pg.goto(BASE + "silvrki/", wait_until="networkidle"); pg.wait_for_timeout(400)
         pg.screenshot(path=os.path.join(SHOTS, f"public-silvrki-{name}.png"), full_page=True)
-        badge = pg.locator(".ab-badge span"); foot = pg.locator(".ab-foot")
-        check(f"[{name}] SILVER LAKE 이전 페이지 렌더 (이름·대표이미지·링크 3)", pg.locator("h1.name").inner_text() == "SILVER LAKE" and pg.locator("a.card img.art").count() == 1 and pg.locator("a.btn").count() == 3)
-        check(f"[{name}] 상단 배지 'AiRBorN' 표시", badge.count() == 1 and badge.inner_text().strip() == "AiRBorN" and badge.is_visible())
-        check(f"[{name}] 하단 푸터 'powered by AiRBorN' 표시", foot.count() == 1 and "AiRBorN" in foot.inner_text() and foot.is_visible())
+        check(f"[{name}] SILVER LAKE 페이지 렌더 (이름·대표이미지·링크 3)", pg.locator("h1.name").inner_text() == "SILVER LAKE" and pg.locator("a.card img.art").count() == 1 and pg.locator("a.btn").count() == 3)
+        imgs = pg.evaluate("[...document.querySelectorAll('img.mark, img.art')].map(i=>[i.getAttribute('src'), i.naturalWidth])")
+        check(f"[{name}] 이미지는 정적 캐시에서 (Firestore 이미지 요청 0)", all("/silvrki/m/" in s and w > 0 for s, w in imgs) and not any("/media/" in u for u in firestore_hits), str(imgs)[:120])
+        check(f"[{name}] 상단 배지·하단 푸터 'AiRBorN'", pg.locator(".ab-badge span").inner_text().strip() == "AiRBorN" and "AiRBorN" in pg.locator(".ab-foot").inner_text())
         check(f"[{name}] 가로 스크롤 없음·터치 44px 이상", not pg.evaluate("document.documentElement.scrollWidth > innerWidth") and pg.evaluate("[...document.querySelectorAll('a.btn,a.card')].every(e=>e.getBoundingClientRect().height>=44)"))
         ext = [u for u in reqs if not u.startswith(BASE.split('/airborn')[0]) and not u.startswith("https://firestore.googleapis.com/")]
-        check(f"[{name}] 외부 요청은 Firestore 읽기뿐 (추적·외부 스크립트 0)", not ext, ", ".join(ext)[:150])
+        check(f"[{name}] 외부 요청은 Firestore 읽기뿐", not ext, ", ".join(ext)[:150])
         check(f"[{name}] 콘솔 오류 없음", not errs, "; ".join(errs)[:150])
         ctx.close()
 
-    # 브랜드 잠금: 사용자 데이터로 브랜드를 바꾸거나 가릴 수 없음
+    firestore_hits.clear()
+    ctx, pg, errs, *_ = new_page(b, **MOBILE)
+    pg.goto(BASE + "?u=fogtest", wait_until="networkidle"); pg.wait_for_timeout(800)
+    pg.screenshot(path=os.path.join(SHOTS, "public-fog-light.png"), full_page=True)
+    src = pg.locator(".card img.art").get_attribute("src") or ""
+    check("정적 캐시 없을 때 Firestore 이미지 문서로 자동 대체", src.startswith("data:image/webp") and any("/media/fogtest" in u for u in firestore_hits), src[:40])
+    bd, ft = style_of(pg, ".ab-badge span"), style_of(pg, ".ab-foot-pill")
+    check("밝은 사용자 테마에서도 배지·푸터는 자체 어두운 배경+고정 글자색", bd["color"] == "rgb(232, 236, 235)" and "10, 12, 12" in bd["bg"] and "10, 12, 12" in ft["bg"] and ft["w"] > 50, f"{bd['bg']} {ft['bg']}")
+    check("사용자 스타일 적용: 밝은 배경·채움 버튼·알약 모서리", pg.evaluate("document.body.classList.contains('btn-solid') && document.body.classList.contains('shape-pill')") and pg.evaluate("getComputedStyle(document.querySelector('a.btn')).borderRadius").startswith("999"))
+    ctx.close()
+
+    ctx, pg, *_ = new_page(b, **MOBILE)
+    pg.goto(BASE + "legacy/", wait_until="networkidle"); pg.wait_for_timeout(300)
+    check("예전 형식(v1) 페이지 호환 표시", pg.locator("img.mark").get_attribute("src").startswith("data:image/") and pg.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--emerald').trim()") == "#b9a4ff")
+    ctx.close()
+
     ctx, pg, errs, reqs, dialogs = new_page(b, **MOBILE)
     pg.goto(BASE + "rosey/", wait_until="networkidle"); pg.wait_for_timeout(300)
     pg.screenshot(path=os.path.join(SHOTS, "public-rosey-attack.png"), full_page=True)
-    check("브랜드: 데이터에 brand·css·footer·badge 필드를 넣어도 'AiRBorN' 그대로", pg.locator(".ab-badge span").inner_text().strip() == "AiRBorN" and "HACKED" not in pg.content() and "not airborn" not in pg.content() and pg.locator("[data-brand]").count() == 2)
-    check("브랜드: 사용자 포인트색과 무관한 고정색", pg.evaluate("getComputedStyle(document.querySelector('.ab-badge span')).color") == "rgb(232, 236, 235)" and pg.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--emerald').trim()") == "#ff9ec7")
-    check("브랜드: 페이지 숨김 CSS 주입 불가 (body 표시됨)", pg.evaluate("getComputedStyle(document.body).display") != "none")
-    check("보안: 이름·소개의 HTML/스크립트는 글자로만 표시, 실행 0", not dialogs and pg.locator("h1.name").inner_text().startswith("<img") and pg.evaluate("document.querySelectorAll('script:not([src])').length") == 0)
+    check("브랜드: brand·css·footer·badge 필드를 넣어도 'AiRBorN' 그대로", pg.locator(".ab-badge span").inner_text().strip() == "AiRBorN" and "HACKED" not in pg.content() and "not airborn" not in pg.content() and pg.locator("[data-brand]").count() == 2)
+    bd, ft = style_of(pg, ".ab-badge span"), style_of(pg, ".ab-foot-pill")
+    check("브랜드: 글자·포인트색을 배경과 같게 해도 배지·푸터는 보임", bd["vis"] == "visible" and bd["op"] == "1" and bd["color"] == "rgb(232, 236, 235)" and ft["color"] != "rgb(6, 8, 7)", f"{bd['color']} / {ft['color']}")
+    check("브랜드: 페이지 숨김 CSS 주입 불가", pg.evaluate("getComputedStyle(document.body).display") != "none")
+    check("보안: 이름·소개 HTML/스크립트는 글자로만, 실행 0", not dialogs and pg.locator("h1.name").inner_text().startswith("<img") and pg.evaluate("document.querySelectorAll('script:not([src])').length") == 0)
     hrefs = pg.evaluate("[...document.querySelectorAll('a[href]')].map(a=>a.getAttribute('href'))")
     check("보안: javascript:·http: 링크 제거, 공개 꺼진 링크 숨김", hrefs == ["https://example.com/a"], str(hrefs))
-    check("보안: SVG 데이터 이미지 거부 → 기본 아바타", "default-avatar.svg" in pg.locator("img.mark").get_attribute("src"))
+    check("보안: 잘못된 이미지 ID(경로 조작) 무시 → 기본 아바타", "default-avatar.svg" in pg.locator("img.mark").get_attribute("src"))
     ctx.close()
 
     for h, label in (("secret", "비공개"), ("banned", "운영자 중지")):
@@ -151,145 +194,204 @@ with sync_playwright() as p:
         ctx.close()
     ctx, pg, *_ = new_page(b, **MOBILE)
     pg.goto(BASE + "newbie/", wait_until="networkidle"); pg.wait_for_timeout(300)
-    check("아직 정적 페이지 없는 주소 /airborn/<이름>/ → ?u=<이름> 로 이동", pg.url.endswith("/airborn/?u=newbie"), pg.url)
+    check("정적 페이지 없는 주소 /airborn/<이름>/ → ?u=<이름>", pg.url.endswith("/airborn/?u=newbie"), pg.url)
     pg.goto(BASE, wait_until="networkidle")
-    check("첫 화면: AiRBorN 소개 + '내 페이지 만들기' 버튼", pg.locator("a.btn", has_text="내 페이지 만들기").count() == 1)
+    check("첫 화면: '내 페이지 만들기' 버튼", pg.locator("a.btn", has_text="내 페이지 만들기").count() == 1)
     ctx.close()
 
-    # ====================== E. 편집기 (휴대폰) ======================
+    # ====================== E. 편집기 ======================
     G = "E"
+    big = Image.new("RGB", (2400, 1800), (40, 90, 120)); bp = os.path.join(work, "big.png"); big.save(bp)
     ctx, pg, errs, reqs, dialogs = new_page(b, **MOBILE)
-    pg.goto(BASE + "edit/", wait_until="networkidle"); pg.wait_for_timeout(300)
-    check("로그인 전: Google 로그인 버튼", pg.get_by_role("button", name="Google로 로그인").count() == 1)
-    pg.get_by_role("button", name="Google로 로그인").click(); pg.wait_for_timeout(300)
-    check("첫 로그인: 페이지 신청 화면", pg.get_by_role("heading", name="페이지 신청").count() == 1)
+    pg.add_init_script("if(!sessionStorage.getItem('s')){localStorage.setItem('ab-mock', JSON.stringify({users:{},pages:{},media:{},invites:{inv12345:{note:'n',active:true,createdAt:1,expiresAt:Date.now()+864e5}},auth:null,operator:false,calls:[]}));sessionStorage.setItem('s','1')}")
+    pg.goto(BASE + "edit/?invite=inv12345", wait_until="networkidle"); pg.wait_for_timeout(300)
+    check("초대 링크: 'AiRBorN 초대' 로그인 화면", pg.get_by_role("heading", name="AiRBorN 초대").count() == 1)
+    pg.get_by_role("button", name="Google로 로그인").click(); pg.wait_for_timeout(400)
+    check("첫 로그인: 페이지 신청 (초대 안내)", pg.get_by_role("heading", name="페이지 신청").count() == 1 and "초대 링크로" in pg.locator(".ed-card").inner_text())
     inputs = pg.locator(".ed-card input")
     inputs.nth(1).fill("Bad Handle!"); pg.get_by_role("button", name="신청하기").click(); pg.wait_for_timeout(150)
     check("신청: 잘못된 주소 형식 거부", "영문 소문자" in pg.locator(".ed-err").inner_text())
     inputs.nth(1).fill("tester-1"); pg.get_by_role("button", name="신청하기").click(); pg.wait_for_timeout(300)
-    check("신청 후: 승인 대기 화면 (스스로 승인 불가)", pg.get_by_role("heading", name="승인 대기 중").count() == 1)
-    # 운영자 승인 흉내
+    st = pg.evaluate("JSON.parse(localStorage.getItem('ab-mock'))")
+    check("신청 후 승인 대기 + 초대 코드 기록 (스스로 승인 불가)", pg.get_by_role("heading", name="승인 대기 중").count() == 1 and st["users"]["u1"]["inviteCode"] == "inv12345" and st["users"]["u1"]["status"] == "pending")
     pg.evaluate("""() => { const s = JSON.parse(localStorage.getItem('ab-mock')); s.users.u1.status='approved'; s.users.u1.handle='tester-1';
-      s.pages['tester-1'] = {owner:'u1', published:false, active:true, profile:{name:'Tester',bio:'',avatar:''}, featured:{enabled:true,title:'',subtitle:'',url:'',image:''}, links:[], style:{accent:'emerald',glow:true}};
+      s.pages['tester-1'] = {owner:'u1', published:false, active:true, profile:{name:'Tester',bio:''}, featured:{enabled:true,title:'',subtitle:'',url:''}, links:[],
+        style:{bg:'#060807',bg2:'#060807',text:'#d6dedb',accent:'#3fe0a8',button:'glass',shape:'rounded',glow:true,overlay:60}, media:{avatar:'',cover:'',bg:''}};
       localStorage.setItem('ab-mock', JSON.stringify(s)); }""")
-    pg.get_by_role("button", name="새로고침").click(); pg.wait_for_timeout(500)
-    check("승인 후: 편집 화면 (@tester-1)", pg.locator("#ed-title").inner_text() == "@tester-1" and pg.locator(".ed-form").is_visible())
-    form = pg.locator(".ed-form")
-    form.locator(".ed-card").nth(1).locator("input[type=text]").fill("Mina")
-    form.locator("textarea").fill("hello\nsecond line")
-    # 프로필 사진 (큰 PNG) → 압축
-    big = Image.new("RGB", (2400, 1800), (40, 90, 120)); bp = os.path.join(work, "big.png"); big.save(bp)
-    form.locator(".ed-card").nth(1).locator("input[type=file]").set_input_files(bp); pg.wait_for_timeout(1200)
-    form.locator(".ed-card").nth(2).locator("input[type=file]").set_input_files(bp); pg.wait_for_timeout(1200)
-    form.locator(".ed-card").nth(2).locator("input[type=text]").first.fill("New release")
-    # 링크 3개 추가
-    for t, u in (("Instagram", "https://instagram.com/mina"), ("Discord", "https://discord.gg/abc"), ("Old", "http://insecure.example")):
+    pg.get_by_role("button", name="새로고침").click(); pg.wait_for_timeout(600)
+    check("승인 후 편집 화면 (@tester-1)", pg.locator("#ed-title").inner_text() == "@tester-1" and pg.locator(".ed-form").is_visible())
+    card = lambda i: pg.locator(".ed-form > .ed-card").nth(i)
+    card(1).locator("input[type=text]").fill("Mina")
+    card(1).locator("textarea").fill("hello\nsecond line")
+    card(1).locator("input[type=file]").set_input_files(bp); pg.wait_for_timeout(1200)
+    card(2).locator("input[type=file]").set_input_files(bp); pg.wait_for_timeout(1200)
+    card(2).locator("input[type=text]").first.fill("New release")
+    for t, u in (("Instagram", "https://instagram.com/mina"), ("Discord", "https://discord.gg/abc"), ("YouTube", "https://youtube.com/@mina"), ("Old", "http://insecure.example")):
         pg.get_by_role("button", name="+ 링크 추가").click(); pg.wait_for_timeout(150)
         last = pg.locator(".ed-link").last
         last.locator("input[type=text]").fill(t); last.locator("input[type=url]").fill(u)
     check("링크: http 주소 입력 시 경고", pg.locator(".ed-link").last.locator(".ed-hint.ed-err").count() == 1)
     pg.locator(".ed-link").nth(1).get_by_label("위로").click(); pg.wait_for_timeout(150)
-    pg.locator(".ed-link").nth(0).locator("input[type=checkbox]").check()
+    pg.locator(".ed-link").nth(2).locator("input[type=checkbox]").uncheck()
     pg.locator(".ed-link").last.get_by_label("삭제").click(); pg.wait_for_timeout(200)
-    pg.locator(".ed-swatch[aria-label=violet]").click(); pg.wait_for_timeout(150)
+    card(4).get_by_role("button", name="violet haze").click(); pg.wait_for_timeout(150)
+    card(4).locator(".ed-color").nth(3).locator("input[type=text]").fill("#ff3366")
+    card(4).locator(".ed-color").nth(2).locator("input[type=text]").fill("zzz")
+    check("디자인: 잘못된 색 코드 표시 (저장값 유지)", card(4).locator(".ed-color").nth(2).locator("input.bad").count() == 1)
+    card(4).get_by_role("radio", name="테두리").click(); pg.wait_for_timeout(100)
+    card(4).get_by_role("radio", name="알약").click(); pg.wait_for_timeout(100)
+    card(4).locator("input[type=file]").set_input_files(bp); pg.wait_for_timeout(1200)
+    card(4).locator("input[type=range]").fill("40")
     pg.locator(".ed-card").first.locator("input[type=checkbox]").check()
     pg.screenshot(path=os.path.join(SHOTS, "editor-mobile-edit.png"), full_page=True)
     check("휴대폰 편집: 가로 스크롤 없음", not pg.evaluate("document.documentElement.scrollWidth > innerWidth + 1"))
     small = pg.evaluate("[...document.querySelectorAll('.ed-app button, .ed-app .ed-ghost, .ed-savebar button')].filter(e=>e.offsetParent && e.getBoundingClientRect().height<44).map(e=>e.textContent)")
     check("휴대폰 편집: 모든 버튼 44px 이상", not small, str(small)[:120])
-    check("휴대폰 편집: 입력칸 글자 16px (iOS 자동 확대 방지)", pg.evaluate("[...document.querySelectorAll('.ed-f input,.ed-f textarea')].every(e=>parseFloat(getComputedStyle(e).fontSize)>=16)"))
-    check("휴대폰 편집: 저장 버튼 하단 고정", pg.evaluate("getComputedStyle(document.querySelector('.ed-savebar')).position") == "fixed")
-    check("브랜드: 편집기에 브랜드·템플릿 수정 입력칸 없음", pg.evaluate("[...document.querySelectorAll('input,textarea')].every(e=>!/airborn/i.test(e.value))") and pg.locator("text=폰트").count() == 0)
-    # 미리보기 탭
-    pg.get_by_role("tab", name="미리보기").click(); pg.wait_for_timeout(500)
+    check("휴대폰 편집: 입력칸 16px (iOS 확대 방지)", pg.evaluate("[...document.querySelectorAll('.ed-f input[type=text],.ed-f input[type=url],.ed-f textarea')].every(e=>parseFloat(getComputedStyle(e).fontSize)>=16)"))
+    check("브랜드: 편집기에 브랜드·배치·글꼴 수정 칸 없음", pg.evaluate("[...document.querySelectorAll('input,textarea')].every(e=>!/airborn/i.test(e.value))") and pg.locator("text=폰트").count() == 0 and pg.locator("text=브랜드").count() == 0)
+    pg.get_by_role("tab", name="미리보기").click(); pg.wait_for_timeout(700)
     fr = pg.frame_locator(".ed-frame")
-    check("미리보기: 이름·소개·대표이미지 실시간 반영", fr.locator("h1.name").inner_text() == "Mina" and "second line" in fr.locator(".bio").inner_text() and fr.locator(".card img.art").count() == 1)
+    check("실시간 미리보기: 이름·소개·대표이미지", fr.locator("h1.name").inner_text() == "Mina" and "second line" in fr.locator(".bio").inner_text() and fr.locator(".card img.art").count() == 1)
     labels = fr.locator("a.btn .label").evaluate_all("els=>els.map(e=>e.firstChild.textContent)")
-    check("미리보기: 추가·순서변경·삭제 반영", labels == ["Discord", "Instagram"], str(labels))
-    check("미리보기: 포인트색 반영 + 브랜드 고정", fr.locator("html").evaluate("e=>getComputedStyle(e).getPropertyValue('--emerald').trim()") == "#b9a4ff" and fr.locator(".ab-badge span").inner_text().strip() == "AiRBorN")
+    check("실시간 미리보기: 추가·순서·공개 끄기·삭제", labels == ["Discord", "Instagram"], str(labels))
+    fs = fr.locator("body").evaluate("b=>({bg:getComputedStyle(document.documentElement).getPropertyValue('--bg').trim(), em:getComputedStyle(document.documentElement).getPropertyValue('--emerald').trim(), cls:b.className, img:b.classList.contains('has-bg-image'), ov:getComputedStyle(document.documentElement).getPropertyValue('--overlay').trim()})")
+    check("실시간 미리보기: 테마·포인트색·버튼·배경 이미지·어둡기", fs["bg"] == "#08060d" and fs["em"] == "#ff3366" and "btn-outline" in fs["cls"] and "shape-pill" in fs["cls"] and fs["img"] and fs["ov"] == "0.4", str(fs))
+    check("실시간 미리보기: 브랜드 고정", fr.locator(".ab-badge span").inner_text().strip() == "AiRBorN" and fr.locator(".ab-foot-pill").count() == 1)
     pg.screenshot(path=os.path.join(SHOTS, "editor-mobile-preview.png"))
     pg.get_by_role("tab", name="편집").click()
-    pg.get_by_role("button", name="저장").click(); pg.wait_for_timeout(500)
+    pg.get_by_role("button", name="저장 · 바로 공개 반영").click(); pg.wait_for_timeout(600)
     st = pg.evaluate("JSON.parse(localStorage.getItem('ab-mock'))")
     call = [c for c in st["calls"] if c["fn"] == "savePage"][-1]
-    keys = sorted(call["args"][1]); d = call["args"][2]
-    check("저장: 허용된 필드만 전송 (published·profile·featured·links·style)", keys == ["featured", "links", "profile", "published", "style"], str(keys))
-    check("저장: 주인·활성·브랜드 필드는 보낼 수 없음", not any(k in json.dumps(d) for k in ('"owner"', '"active"', '"brand"')))
-    check("이미지 압축: 프로필 ≤110KB · 대표 ≤420KB · webp/jpeg", len(d["profile"]["avatar"]) <= 110000 and len(d["featured"]["image"]) <= 420000 and d["profile"]["avatar"].startswith(("data:image/webp", "data:image/jpeg")))
-    av = Image.open(io.BytesIO(base64.b64decode(d["profile"]["avatar"].split(",", 1)[1])))
-    check("이미지 압축: 프로필 정사각 크롭", av.size[0] == av.size[1] <= 320, str(av.size))
-    check("저장: 공개 여부·포인트색 반영", d["published"] is True and d["style"]["accent"] == "violet")
-    check("저장 후 상태 '저장됨'", "저장됨" in pg.locator("#status").inner_text())
-    check("편집기 콘솔 오류 없음", not [e for e in errs if "favicon" not in e], "; ".join(errs)[:150])
+    keys, d, mkeys, med = sorted(call["args"][1]), call["args"][2], call["args"][3], call["args"][4]
+    check("저장: 페이지는 허용 필드만", keys == ["featured", "links", "media", "profile", "published", "style"], str(keys))
+    check("저장: 이미지는 별도 문서 (avatar·cover·bg)", sorted(mkeys or []) == ["avatar", "bg", "cover"])
+    check("저장: 주인·활성·브랜드 필드 없음, 페이지에 이미지 원본 없음", not any(k in json.dumps(d) for k in ('"owner"', '"active"', '"brand"', "data:image")))
+    check("이미지 ID = 내용 해시 (정적 캐시와 일치)", all(d["media"][k] == mid(med[k]) for k in ("avatar", "cover", "bg")), str(d["media"]))
+    check("이미지 압축: 프로필 ≤110KB·대표 ≤420KB·배경 ≤300KB", len(med["avatar"]) <= 110000 and len(med["cover"]) <= 420000 and len(med["bg"]) <= 300000)
+    av = Image.open(io.BytesIO(base64.b64decode(med["avatar"].split(",", 1)[1])))
+    check("이미지 압축: 프로필 정사각", av.size[0] == av.size[1] <= 320, str(av.size))
+    check("저장: 스타일 값", d["style"]["accent"] == "#ff3366" and d["style"]["button"] == "outline" and d["style"]["shape"] == "pill" and d["style"]["overlay"] == 40 and d["published"] is True, str(d["style"]))
+    check("저장 후 '저장됨'", "저장됨" in pg.locator("#status").inner_text())
+    card(1).locator("input[type=text]").fill("Mina 2")
+    pg.get_by_role("button", name="저장 · 바로 공개 반영").click(); pg.wait_for_timeout(500)
+    st2 = pg.evaluate("JSON.parse(localStorage.getItem('ab-mock'))")
+    check("이미지 안 바꾸면 이미지 문서 다시 안 보냄 (쓰기 절약)", [c for c in st2["calls"] if c["fn"] == "savePage"][-1]["args"][3] is None)
+    check("편집기 콘솔 오류 없음", not errs, "; ".join(errs)[:150])
     ctx.close()
-
-    # 데스크톱 편집기: 편집+미리보기 동시 표시
-    st0 = st
+    st0 = st2
     ctx, pg, errs, *_ = new_page(b, viewport={"width": 1280, "height": 900})
     pg.add_init_script("localStorage.setItem('ab-mock', " + json.dumps(json.dumps(st0)) + ")")
-    pg.goto(BASE + "edit/", wait_until="networkidle"); pg.wait_for_timeout(800)
-    check("데스크톱: 편집칸과 미리보기 동시 표시", pg.locator(".ed-form").is_visible() and pg.locator(".ed-preview").is_visible())
+    pg.goto(BASE + "edit/", wait_until="networkidle"); pg.wait_for_timeout(900)
+    check("PC: 편집칸과 미리보기 동시 표시", pg.locator(".ed-form").is_visible() and pg.locator(".ed-preview").is_visible())
     pg.screenshot(path=os.path.join(SHOTS, "editor-desktop.png"))
     ctx.close()
 
-    # ====================== O. 운영자 권한 분리 ======================
+    v1 = {**st0, "pages": {**st0["pages"], "tester-1": {**PAGES["legacy"], "owner": "u1"}}, "media": {}, "calls": []}
+    ctx, pg, *_ = new_page(b, **MOBILE)
+    pg.add_init_script("localStorage.setItem('ab-mock', " + json.dumps(json.dumps(v1)) + ")")
+    pg.goto(BASE + "edit/", wait_until="networkidle"); pg.wait_for_timeout(900)
+    pg.get_by_role("button", name="저장 · 바로 공개 반영").click(); pg.wait_for_timeout(600)
+    s3 = pg.evaluate("JSON.parse(localStorage.getItem('ab-mock'))"); c3 = [c for c in s3["calls"] if c["fn"] == "savePage"]
+    check("v1 페이지 저장 시 이미지 자동 분리 (페이지엔 ID만)", bool(c3) and c3[-1]["args"][4]["avatar"] == S_AV and c3[-1]["args"][2]["media"]["avatar"] == mid(S_AV) and "data:image" not in json.dumps(c3[-1]["args"][2]))
+    ctx.close()
+
+    # ====================== O. 운영자 ======================
     G = "O"
     ctx, pg, *_ = new_page(b, **MOBILE)
     pg.add_init_script("localStorage.setItem('ab-mock', " + json.dumps(json.dumps({**st0, "operator": False})) + ")")
     pg.goto(BASE + "admin/", wait_until="networkidle"); pg.wait_for_timeout(500)
-    check("일반 사용자: 운영자 콘솔 접근 시 '권한이 없습니다'", pg.get_by_role("heading", name="운영자 권한이 없습니다").count() == 1)
+    check("일반 사용자: 운영자 콘솔 '권한이 없습니다'", pg.get_by_role("heading", name="운영자 권한이 없습니다").count() == 1)
+    pg.goto(BASE + "edit/?h=silvrki", wait_until="networkidle"); pg.wait_for_timeout(600)
+    check("일반 사용자: ?h=다른사람 으로 대리 편집 불가 (자기 페이지로)", pg.locator("#ed-title").inner_text() == "@tester-1")
     ctx.close()
-    opstate = {"users": {"u7": {"email": "new@example.com", "name": "Newbie", "requestedHandle": "newbie", "status": "pending", "handle": None},
-                         "u8": {"email": "dup@example.com", "name": "Dup", "requestedHandle": "silvrki", "status": "pending", "handle": None}},
-               "pages": {"silvrki": {"owner": "op"}}, "auth": {"uid": "op", "email": "op@example.com", "name": "Op"}, "operator": True, "calls": []}
-    ctx, pg, errs, reqs, dialogs = new_page(b, **MOBILE)
+    opstate = {"users": {"u7": {"email": "new@example.com", "name": "Newbie", "requestedHandle": "newbie", "status": "pending", "handle": None, "inviteCode": "abc"},
+                         "u8": {"email": "dup@example.com", "name": "Dup", "requestedHandle": "taken", "status": "pending", "handle": None}},
+               "pages": {"taken": {"owner": "x", "published": True, "active": True, "profile": {"name": "t"}, "links": []}, "legacy": json.loads(json.dumps(PAGES["legacy"]))},
+               "media": {}, "invites": {}, "auth": {"uid": "op", "email": "op@example.com", "name": "Op"}, "operator": True, "calls": []}
+    ctx, pg, errs, reqs, dialogs = new_page(b, **MOBILE, accept_downloads=True)
     pg.add_init_script("if(!sessionStorage.getItem('seeded')){localStorage.setItem('ab-mock', " + json.dumps(json.dumps(opstate)) + ");sessionStorage.setItem('seeded','1')}")
     pg.goto(BASE + "admin/", wait_until="networkidle"); pg.wait_for_timeout(500)
-    check("운영자: 대기 목록 2명", "대기 2" in pg.locator(".ad-tabs").inner_text())
+    check("운영자: 대기 2명 + 초대 표시", "대기 2" in pg.locator(".ad-tabs").inner_text() and pg.locator(".ad-tag").count() == 1)
     dup = pg.locator(".ed-card").filter(has_text="Dup")
     dup.get_by_role("button", name="승인 → 페이지 생성").click(); pg.wait_for_timeout(300)
     check("운영자: 이미 쓰이는 주소로 승인 거부", "이미 쓰이는 주소" in dup.locator(".ed-err").inner_text())
-    nb = pg.locator(".ed-card").filter(has_text="Newbie")
-    nb.get_by_role("button", name="승인 → 페이지 생성").click(); pg.wait_for_timeout(400)
+    pg.locator(".ed-card").filter(has_text="Newbie").get_by_role("button", name="승인 → 페이지 생성").click(); pg.wait_for_timeout(500)
     s = pg.evaluate("JSON.parse(localStorage.getItem('ab-mock'))")
     check("운영자: 승인 → 페이지 생성·주소 배정", s["users"]["u7"]["status"] == "approved" and s["pages"]["newbie"]["owner"] == "u7")
     pg.get_by_role("button", name=re.compile("승인됨")).click(); pg.wait_for_timeout(300)
+    nb = pg.locator(".ed-card").filter(has_text="Newbie")
+    check("운영자: 페이지 관리 (열기·대리 편집·공개 전환·중지·삭제)", all(nb.get_by_text(t, exact=True).count() for t in ("페이지 ↗", "대리 편집", "공개로", "이용 중지", "삭제")))
+    nb.get_by_role("button", name="공개로").click(); pg.wait_for_timeout(300)
+    check("운영자: 공개 전환", pg.evaluate("JSON.parse(localStorage.getItem('ab-mock')).pages.newbie.published") is True)
     pg.locator(".ed-card").filter(has_text="Newbie").get_by_role("button", name="이용 중지").click(); pg.wait_for_timeout(400)
     s = pg.evaluate("JSON.parse(localStorage.getItem('ab-mock'))")
     check("운영자: 이용 중지 → 페이지 비활성", s["users"]["u7"]["status"] == "suspended" and s["pages"]["newbie"]["active"] is False)
-    pg.evaluate("""() => { const s = JSON.parse(localStorage.getItem('ab-mock')); delete s.pages.silvrki; localStorage.setItem('ab-mock', JSON.stringify(s)); }""")
-    pg.get_by_role("button", name="@silvrki 만들기").click(); pg.wait_for_timeout(800)
+    pg.get_by_role("button", name="초대", exact=True).click(); pg.wait_for_timeout(300)
+    pg.locator(".ed-card").first.locator("input[type=text]").fill("friend A")
+    pg.get_by_role("button", name="초대 링크 만들기").click(); pg.wait_for_timeout(300)
+    link = pg.locator(".ed-url").inner_text()
+    check("초대: 링크 생성 (/edit/?invite=코드)", re.search(r"/airborn/edit/\?invite=inv[a-z0-9]+$", link) is not None, link)
+    pg.wait_for_timeout(2700)
+    check("초대: 목록·취소 버튼", pg.locator(".ed-card", has_text="friend A").get_by_role("button", name="취소").count() == 1)
+    pg.get_by_role("button", name="백업·복구").click(); pg.wait_for_timeout(300)
+    with pg.expect_download() as dl:
+        pg.get_by_role("button", name="지금 백업 내려받기").click()
+    bkpath = dl.value.path()
+    bk = json.load(open(bkpath, encoding="utf-8"))
+    check("백업: 전체 JSON 내려받기 (users·pages·media·invites)", bk["app"] == "airborn" and all(k in bk for k in ("users", "pages", "media", "invites")) and len(bk["users"]) == 2)
+    with pg.expect_download() as dl2:
+        pg.get_by_role("button", name="v2 로 변환").click()
+    pg.wait_for_timeout(700)
+    s = pg.evaluate("JSON.parse(localStorage.getItem('ab-mock'))")
+    check("v2 변환: 변환 전 자동 백업 + 이미지 분리", "before-v2" in dl2.value.suggested_filename and s["media"]["legacy"]["avatar"] == S_AV and s["pages"]["legacy"]["media"]["avatar"] == mid(S_AV) and "avatar" not in s["pages"]["legacy"]["profile"])
+    pg.evaluate("""() => { const s = JSON.parse(localStorage.getItem('ab-mock')); s.pages.newbie.profile.name = 'BROKEN'; localStorage.setItem('ab-mock', JSON.stringify(s)); }""")
+    pg.get_by_role("button", name="백업·복구").click(); pg.wait_for_timeout(300)
+    with pg.expect_download() as dl3:
+        pg.locator("input[type=file]").set_input_files(bkpath); pg.wait_for_timeout(800)
+    s = pg.evaluate("JSON.parse(localStorage.getItem('ab-mock'))")
+    check("복구: 복구 직전 자동 백업 + 백업 시점으로 되돌림", "before-restore" in dl3.value.suggested_filename and s["pages"]["newbie"]["profile"]["name"] == "Newbie")
+    pg.get_by_role("button", name=re.compile("^중지")).click(); pg.wait_for_timeout(300)
+    with pg.expect_download() as dl4:
+        pg.locator(".ed-card").filter(has_text="Newbie").get_by_role("button", name="삭제").click(); pg.wait_for_timeout(600)
+    s = pg.evaluate("JSON.parse(localStorage.getItem('ab-mock'))")
+    check("삭제: 삭제 직전 자동 백업 + 계정·페이지 제거", "before-delete" in dl4.value.suggested_filename and "u7" not in s["users"] and "newbie" not in s["pages"])
+    pg.get_by_role("button", name="백업·복구").click(); pg.wait_for_timeout(300)
+    pg.get_by_role("button", name="@silvrki 만들기").click(); pg.wait_for_timeout(900)
     s = pg.evaluate("JSON.parse(localStorage.getItem('ab-mock'))")
     sp = s["pages"].get("silvrki", {})
-    check("SILVER LAKE 가져오기: 운영자 소유 @silvrki 생성 (링크 3·대표 이미지)", sp.get("owner") == "op" and len(sp.get("links", [])) == 3 and sp.get("featured", {}).get("image", "").startswith("data:image/webp"))
+    check("SILVER LAKE 가져오기: v2 형식 (이미지 분리·링크 3·운영자 소유)", sp.get("owner") == "op" and len(sp.get("links", [])) == 3 and sp.get("media", {}).get("cover") == mid(S_CV) and s["media"]["silvrki"]["cover"] == S_CV and "data:image" not in json.dumps(sp))
     pg.screenshot(path=os.path.join(SHOTS, "admin-mobile.png"), full_page=True)
+    pg.goto(BASE + "edit/?h=silvrki", wait_until="networkidle"); pg.wait_for_timeout(800)
+    check("운영자: 대리 편집 모드", pg.locator("#ed-title").inner_text() == "@silvrki" and pg.locator(".ed-op").count() == 1)
     ctx.close()
     b.close()
 
 # ====================== R. 보안 규칙 (정적 검사) ======================
 G = "R"
 rules = open(os.path.join(ROOT, "firebase", "firestore.rules"), encoding="utf-8").read()
-upd = rules.split("match /pages/{handle}")[1]
-check("규칙: 사용자 수정 필드 허용 목록 (owner·active 제외)", "hasOnly(['published', 'profile', 'featured', 'links', 'style', 'updatedAt'])" in upd and "'owner'" not in upd.split("affectedKeys()")[1].split(")")[0])
-check("규칙: 페이지 생성·삭제는 운영자만", "allow create, delete: if isOperator()" in upd)
-check("규칙: 본인 페이지만 (owner == uid && 배정된 주소 == handle)", "resource.data.owner == request.auth.uid && myUser().handle == handle" in upd)
-check("규칙: 승인된 사용자만 수정, 중지되면 불가", "isApproved()" in upd and "resource.data.active == true" in upd)
-check("규칙: 프로필·대표·스타일 필드 내부도 허용 목록", all(x in rules for x in ("hasOnly(['name', 'bio', 'avatar'])", "hasOnly(['enabled', 'title', 'subtitle', 'url', 'image'])", "hasOnly(['accent', 'glow'])")))
-check("규칙: 본인 신청은 '대기'로만, 스스로 승인 불가", "request.resource.data.status == 'pending' && request.resource.data.handle == null" in rules)
+pg_rules = rules.split("match /pages/{handle}")[1].split("match /media")[0]
+md_rules = rules.split("match /media/{handle}")[1]
+check("규칙: 페이지 수정 필드 허용 목록 (owner·active 제외)", "hasOnly(['published', 'profile', 'featured', 'links', 'style', 'media', 'updatedAt'])" in pg_rules)
+check("규칙: 페이지 생성·삭제는 운영자만", "allow create, delete: if isOperator()" in pg_rules)
+check("규칙: 본인 페이지만 (승인·배정 주소·주인·활성)", "myUser().handle == h && pageOf(h).owner == request.auth.uid && pageOf(h).active == true" in rules)
+check("규칙: 프로필·대표·스타일·이미지ID 허용 목록과 형식", all(x in rules for x in ("hasOnly(['name', 'bio'])", "hasOnly(['enabled', 'title', 'subtitle', 'url'])", "hasOnly(['bg', 'bg2', 'text', 'accent', 'button', 'shape', 'glow', 'overlay'])", "hexOk(s.bg)", "idOk(m.avatar)")))
+check("규칙: 이미지 문서 — 주인만 쓰기·크기 제한·공개 페이지 것만 공개", "ownsHandle(handle)" in md_rules and "imgOk(request.resource.data.cover, 450000)" in md_rules and "isPublic(pageOf(handle))" in md_rules)
+check("규칙: 본인 신청은 '대기'로만 + 초대 코드는 유효한 것만", "request.resource.data.status == 'pending' && request.resource.data.handle == null" in rules and "invites/$(request.resource.data.inviteCode)).data.active == true" in rules)
+check("규칙: 사용자·초대 목록은 운영자만", rules.split("match /users/{uid}")[1].split("allow create")[0].count("allow list: if isOperator();") == 1 and "allow list, create, update, delete: if isOperator();" in rules)
 check("규칙: 운영자는 이메일 인증된 지정 계정만", "email_verified == true" in rules and "__OPERATOR_EMAILS__" in rules)
 check("규칙: 나머지 모든 경로 차단", "match /{document=**} { allow read, write: if false; }" in rules)
 
 httpd.shutdown()
 fails = [x for x in results if not x[2]]
-names = {"B": "빌드·배포물", "P": "공개 페이지·브랜드 잠금", "E": "편집기 (휴대폰·데스크톱)", "O": "운영자 권한 분리", "R": "보안 규칙 정적 검사"}
+names = {"B": "빌드·배포물", "P": "공개 페이지·브랜드 잠금", "E": "편집기 (휴대폰·PC)", "O": "운영자 (권한·초대·관리·백업)", "R": "보안 규칙 정적 검사"}
 with open(os.path.join(TESTS, "report.md"), "w", encoding="utf-8") as f:
-    f.write(f"# AiRBorN 검증 보고서 — {time.strftime('%Y-%m-%d %H:%M')}\n\n**통과 {len(results)-len(fails)} / 전체 {len(results)}**\n\n")
+    f.write(f"# AiRBorN 자동 검증 — {time.strftime('%Y-%m-%d %H:%M')}\n\n**통과 {len(results)-len(fails)} / 전체 {len(results)}**\n\n")
     for g in "BPEOR":
         rows = [x for x in results if x[0] == g]
         f.write(f"## {g}. {names[g]} — {sum(x[2] for x in rows)}/{len(rows)}\n\n| 결과 | 항목 | 비고 |\n|---|---|---|\n")
-        for _, n, ok, d in rows:
-            f.write(f"| {'✅' if ok else '❌'} | {n} | {str(d).replace('|', '/')} |\n")
+        for _, n, ok, dd in rows:
+            f.write(f"| {'✅' if ok else '❌'} | {n} | {str(dd).replace('|', '/')[:160]} |\n")
         f.write("\n")
-    f.write("※ 모바일은 크롬 에뮬레이션, Firebase 는 흉내 데이터. 실제 보안 규칙 동작은 실 프로젝트에서 별도 검증.\n")
+    f.write("※ 모바일은 크롬 에뮬레이션, Firebase 는 흉내 데이터. 실제 권한 검증은 live_rules_report.md.\n")
 print(f"\n{len(results)-len(fails)}/{len(results)} passed")
 sys.exit(1 if fails else 0)

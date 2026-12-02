@@ -70,3 +70,17 @@
 .ad-tabs .ed-ghost.on { color: var(--emerald); border-color: rgba(var(--em-rgb), .5); }
 .ed-ok { color: var(--emerald) !important; }
 a.ed-ghost, a.ed-ghost:visited { color: var(--silver); text-decoration: none; }
+.ed-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; }
+.ed-color-row { display: flex; gap: 6px; margin-top: 6px; }
+.ed-color-row input[type=color] { width: 46px; height: 46px; padding: 3px; border-radius: 12px; border: 1px solid var(--line2); background: #080a0a; cursor: pointer; flex: none; }
+.ed-color-row input[type=text] { margin-top: 0; min-width: 0; text-transform: lowercase; }
+.ed-f input.bad { border-color: var(--err); }
+.ed-seg { display: flex; gap: 6px; margin-top: 6px; }
+.ed-seg button { flex: 1; min-height: 44px; border-radius: 12px; border: 1px solid var(--line2); background: #101413; color: var(--silver-dim); cursor: pointer; }
+.ed-seg button.on { color: var(--emerald); border-color: rgba(var(--em-rgb), .55); }
+.ed-presets { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 6px; }
+.ed-preset { min-height: 52px; border-radius: 12px; border: 1px solid var(--line2); cursor: pointer; color: var(--p4); font-size: 11.5px; letter-spacing: .06em;
+  background: radial-gradient(circle at 85% 30%, var(--p3) 0 6px, transparent 7px), linear-gradient(180deg, var(--p1), var(--p2)); }
+.ed-f input[type=range] { width: 100%; min-height: 44px; accent-color: var(--emerald); padding: 0; border: 0; background: none; }
+.ed-op { color: var(--warn); font-size: 13px; }
+.ad-tag { font-size: 10.5px; letter-spacing: .12em; color: var(--emerald); border: 1px solid rgba(var(--em-rgb), .45); border-radius: 999px; padding: 3px 8px; }
