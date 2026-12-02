@@ -1,3 +1,4 @@
 _site/
 tests/shots/
 __pycache__/
+.cache/

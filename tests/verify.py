@@ -138,6 +138,35 @@ with sync_playwright() as p:
     check("이미지 정적 캐시: 내용 해시가 맞는 파일만 /<이름>/m/", sorted(os.listdir(os.path.join(SITE, "silvrki", "m"))) == sorted([mid(S_AV), mid(S_CV)]) and not os.path.exists(os.path.join(SITE, "fogtest", "m")))
     check("공유 태그에 HTML 주입 무력화", "<img src=x" not in open(os.path.join(SITE, "rosey", "index.html"), encoding="utf-8").read().split("<!--HEAD:END-->")[0])
     check("배포물에 테스트·규칙·도구 파일 없음", not any(os.path.exists(os.path.join(SITE, x)) for x in ("tests", "firebase", "tools", "mock-store.js")))
+
+    # --- 무료 한도 보호: 이미지 재사용 · 변경 없을 때 배포 생략 · 목록 실패 시 배포 중단 ---
+    import http.server, threading, functools
+    serve = tempfile.mkdtemp(); shutil.copytree(SITE, os.path.join(serve, "airborn"))
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(http.server.SimpleHTTPRequestHandler, directory=serve))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    live = f"http://127.0.0.1:{srv.server_address[1]}/airborn/"
+    def rebuild(pages, event="push", extra=()):
+        fx = os.path.join(work, "pages2.json"); json.dump(pages, open(fx, "w"))
+        out = os.path.join(work, "gh_out"); open(out, "w").close()
+        e = dict(os.environ, AB_SITE_URL=live, GITHUB_EVENT_NAME=event, GITHUB_OUTPUT=out)
+        rr = subprocess.run([sys.executable, os.path.join(work, "tools", "build_site.py"), "--fixture", fx, *extra], env=e, capture_output=True, text=True)
+        return rr, open(out).read()
+    shutil.rmtree(os.path.join(work, ".cache"), ignore_errors=True)
+    nomedia = json.loads(json.dumps(PAGES)); [p.pop("_media", None) for p in nomedia.values()]
+    rr, _ = rebuild(nomedia)
+    check("이미지 재사용: 배포된 정적 파일에서 가져옴 (Firestore 이미지 요청 0)", "'live': 2" in rr.stdout and "'firestore': 0" in rr.stdout and sorted(os.listdir(os.path.join(SITE, "silvrki", "m"))) == sorted([mid(S_AV), mid(S_CV)]), rr.stdout[-160:] + rr.stderr[-200:])
+    rr, _ = rebuild(nomedia)
+    check("이미지 재사용: 두 번째부터는 빌드 캐시에서", "'cache': 2" in rr.stdout and "'live': 0" in rr.stdout, rr.stdout[-160:])
+    rr, o = rebuild(PAGES, "schedule")
+    check("예약 실행 + 변경 없음 → 배포 생략", rr.returncode == 0 and "changed=false" in o, o + rr.stdout[-120:])
+    gone = json.loads(json.dumps(PAGES)); gone["silvrki"]["active"] = False
+    rr, o = rebuild(gone, "schedule")
+    check("예약 실행 + 이용 중지 발생 → 다시 배포하고 그 페이지·이미지 제거", rr.returncode == 0 and "changed=true" in o and not os.path.exists(os.path.join(SITE, "silvrki")), o)
+    srv.shutdown()
+    out = os.path.join(work, "gh_out"); open(out, "w").close()
+    rr = subprocess.run([sys.executable, os.path.join(work, "tools", "build_site.py")], env=dict(os.environ, GITHUB_OUTPUT=out, AB_SITE_URL="https://example.github.io/airborn/", HTTPS_PROXY="http://127.0.0.1:9"), capture_output=True, text=True)
+    check("페이지 목록 실패 → 빌드 실패로 직전 배포 유지 (빈 사이트 배포 안 함)", rr.returncode != 0 and "changed=false" in open(out).read(), rr.stdout[-120:])
+    subprocess.run([sys.executable, os.path.join(work, "tools", "build_site.py"), "--fixture", fix], env=env, capture_output=True, text=True)  # 이후 화면 검사용 원상 복구
     allhtml = "".join(open(os.path.join(dp, f), encoding="utf-8").read() for dp, _, fs in os.walk(SITE) for f in fs if f.endswith(".html"))
     check("모든 HTML 인라인 스크립트 없음 (CSP script-src self)", not re.search(r"<script(?![^>]*\bsrc=)[^>]*>", allhtml))
 

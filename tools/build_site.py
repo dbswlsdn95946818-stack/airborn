@@ -6,7 +6,14 @@ site/ → _site/ 복사 후, 공개된 사용자마다 _site/<handle>/index.html
  - SNS 공유 미리보기(og) 태그가 사용자 이름·소개·이미지로 채워짐 (공유 봇은 JS 를 실행하지 않으므로 필요)
  - 페이지 내용 자체는 브라우저에서 Firestore 를 실시간으로 읽음 → 수정은 즉시 반영, 미리보기 카드만 최대 15분 늦음
 
-사용: python tools/build_site.py [--fixture pages.json]   (fixture: 테스트용 오프라인 데이터)
+무료 한도 보호 (2026-12 안정화):
+ - 공개 페이지 데이터의 지문(sig)을 build.json 으로 배포하고, 예약 실행 때 지문이 같으면 배포를 건너뜀
+   (GITHUB_OUTPUT 의 changed=false). 정지·비공개·삭제도 목록이 바뀌므로 다음 실행에서 반영됨
+ - 이미지 원본은 Firestore 에서 매번 받지 않음: ① 빌드 캐시(.cache/media) ② 현재 배포된 정적 파일
+   ③ 그래도 없을 때만 Firestore media 문서 — 파일 이름이 내용 해시라 어느 경로든 해시로 검증
+ - 페이지 목록을 못 가져오면 빌드를 실패시켜 직전 배포를 그대로 유지 (빈 사이트 배포 방지)
+
+사용: python tools/build_site.py [--fixture pages.json] [--force]   (fixture: 테스트용 오프라인 데이터)
 """
 import base64, hashlib, html, io, json, os, re, shutil, sys, urllib.request
 
@@ -66,36 +73,87 @@ def fetch_media(pid, h):
 
 DATA_RE = re.compile(r"^data:image/(webp|jpeg|png);base64,([A-Za-z0-9+/=]+)$")
 ID_RE = re.compile(r"^([a-f0-9]{8,16})\.(webp|jpg|png)$")
+MIME = {"webp": "webp", "jpg": "jpeg", "png": "png"}
+CACHE = os.path.join(ROOT, ".cache", "media")
+STATS = {"cache": 0, "live": 0, "firestore": 0, "missing": 0}
 
 
-def write_media(page, media, d):
-    """페이지의 이미지 ID(내용 해시)와 실제 데이터가 일치할 때만 정적 파일로 저장 → /<handle>/m/<id>"""
-    n = 0
+def id_matches(mid, data_url):
+    m = ID_RE.match(mid or "")
+    return bool(m) and hashlib.sha256(data_url.encode()).hexdigest()[:len(m.group(1))] == m.group(1)
+
+
+def bytes_ok(mid, raw):
+    """정적 파일 바이트 → 원래 data URL 로 복원해 내용 해시 확인"""
+    m = ID_RE.match(mid or "")
+    return bool(m) and id_matches(mid, f"data:image/{MIME[m.group(2)]};base64," + base64.b64encode(raw).decode())
+
+
+def http_get(url, timeout=20):
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"Cache-Control": "no-cache"}), timeout=timeout) as r:
+            return r.read() if r.status == 200 else None
+    except Exception:
+        return None
+
+
+def media_bytes(h, page, pid, site_url):
+    """kind → 검증된 이미지 바이트. 캐시 → 배포된 정적 파일 → Firestore 순"""
+    out, need = {}, {}
     for kind, mid in (page.get("media") or {}).items():
-        m, data = ID_RE.match(mid or ""), media.get(kind) or ""
-        if not m or not DATA_RE.match(data):
-            continue
-        if hashlib.sha256(data.encode()).hexdigest()[:len(m.group(1))] != m.group(1):
-            continue  # 저장 도중 등 불일치 → 브라우저가 Firestore 원본으로 대체
+        if ID_RE.match(mid or ""):
+            need[kind] = mid
+    for kind, mid in list(need.items()):
+        p = os.path.join(CACHE, mid)
+        if os.path.exists(p) and bytes_ok(mid, open(p, "rb").read()):
+            out[kind] = open(p, "rb").read(); STATS["cache"] += 1; del need[kind]
+    if need and site_url.startswith("http") and "_media" not in page:
+        for kind, mid in list(need.items()):
+            raw = http_get(f"{site_url}{h}/m/{mid}")
+            if raw and bytes_ok(mid, raw):
+                out[kind] = raw; STATS["live"] += 1; del need[kind]
+    if need:
+        if "_media" not in page:
+            page["_media"] = fetch_media(pid, h) if pid else {}
+            STATS["firestore"] += 1 if page["_media"] else 0
+        for kind, mid in list(need.items()):
+            data = (page["_media"] or {}).get(kind) or ""
+            if DATA_RE.match(data) and id_matches(mid, data):
+                out[kind] = base64.b64decode(DATA_RE.match(data).group(2)); del need[kind]
+    STATS["missing"] += len(need)  # 저장 도중 등 불일치 → 브라우저가 Firestore 원본으로 대체
+    os.makedirs(CACHE, exist_ok=True)
+    for kind, raw in out.items():
+        p = os.path.join(CACHE, need.get(kind) or page["media"][kind])
+        if not os.path.exists(p):
+            open(p, "wb").write(raw)
+    return out
+
+
+def write_media(page, blobs, d):
+    """내용 해시가 확인된 이미지만 /<handle>/m/<id> 로 저장"""
+    for kind, raw in blobs.items():
         os.makedirs(os.path.join(d, "m"), exist_ok=True)
-        open(os.path.join(d, "m", mid), "wb").write(base64.b64decode(DATA_RE.match(data).group(2)))
-        n += 1
-    return n
+        open(os.path.join(d, "m", page["media"][kind]), "wb").write(raw)
+    return len(blobs)
 
 
-def og_image(page, dest):
-    """대표 이미지 > 프로필 사진 순으로 1200x630 JPEG 생성. 없으면 None"""
+def og_image(page, blobs, dest):
+    """대표 이미지 > 프로필 사진 순으로 1200x630 JPEG 생성. 없으면 None (v1 문서의 인라인 이미지도 지원)"""
     try:
         from PIL import Image
     except ImportError:
         return None
-    med = page.get("_media") or {}
-    for src in (med.get("cover"), (page.get("featured") or {}).get("image"), med.get("avatar"), (page.get("profile") or {}).get("avatar")):
-        m = re.match(r"^data:image/(webp|jpeg|png);base64,([A-Za-z0-9+/=]+)$", src or "")
-        if not m:
+    srcs = [blobs.get("cover")]
+    m = DATA_RE.match((page.get("featured") or {}).get("image") or "")
+    srcs.append(base64.b64decode(m.group(2)) if m else None)
+    srcs.append(blobs.get("avatar"))
+    m = DATA_RE.match((page.get("profile") or {}).get("avatar") or "")
+    srcs.append(base64.b64decode(m.group(2)) if m else None)
+    for raw in srcs:
+        if not raw:
             continue
         try:
-            im = Image.open(io.BytesIO(base64.b64decode(m.group(2)))).convert("RGB")
+            im = Image.open(io.BytesIO(raw)).convert("RGB")
         except Exception:
             continue
         W, H = 1200, 630
@@ -113,6 +171,17 @@ def og_image(page, dest):
         im.save(dest, "JPEG", quality=84, optimize=True, progressive=True)
         return True
     return None
+
+
+def signature(pages):
+    """공개 페이지 전체 내용의 지문 — 같으면 다시 배포할 필요 없음"""
+    pub = {h: p for h, p in pages.items() if p.get("published") and p.get("active") is not False}
+    return hashlib.sha256(json.dumps(pub, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
+
+
+def set_output(k, v):
+    if os.environ.get("GITHUB_OUTPUT"):
+        open(os.environ["GITHUB_OUTPUT"], "a").write(f"{k}={v}\n")
 
 
 def shell(index_html, handle, page, site_url):
@@ -138,19 +207,31 @@ def shell(index_html, handle, page, site_url):
 
 def main():
     pid, base = config()
-    if os.path.exists(OUT):
-        shutil.rmtree(OUT)
-    shutil.copytree(SRC, OUT)
+    owner = os.environ.get("GITHUB_REPOSITORY_OWNER", "").lower()
+    site_url = os.environ.get("AB_SITE_URL") or (f"https://{owner}.github.io{base}" if owner else base)
     pages = {}
     if "--fixture" in sys.argv:
         pages = json.load(open(sys.argv[sys.argv.index("--fixture") + 1], encoding="utf-8"))
     elif pid:
         try:
             pages = fetch_pages(pid)
-        except Exception as ex:  # 네트워크 실패 시에도 사이트 자체는 배포 (사용자 페이지는 ?u= 로 계속 동작)
-            print("WARN: 페이지 목록을 가져오지 못함:", ex)
-    owner = os.environ.get("GITHUB_REPOSITORY_OWNER", "").lower()
-    site_url = os.environ.get("AB_SITE_URL") or (f"https://{owner}.github.io{base}" if owner else base)
+        except Exception as ex:  # 빈 목록으로 배포하면 모든 사용자 주소가 사라짐 → 실패 처리, 직전 배포 유지
+            print("ERROR: 페이지 목록을 가져오지 못해 배포하지 않습니다 (직전 배포 유지):", ex)
+            set_output("changed", "false")
+            sys.exit(1)
+    sig = signature(pages)
+    if os.environ.get("GITHUB_EVENT_NAME") == "schedule" and "--force" not in sys.argv and site_url.startswith("http"):
+        live = http_get(f"{site_url}build.json?t={int(__import__('time').time())}")
+        try:
+            if live and json.loads(live).get("sig") == sig:
+                print("변경 없음 — 배포 건너뜀")
+                set_output("changed", "false")
+                return
+        except ValueError:
+            pass
+    if os.path.exists(OUT):
+        shutil.rmtree(OUT)
+    shutil.copytree(SRC, OUT)
     index_html = open(os.path.join(SRC, "index.html"), encoding="utf-8").read()
     n = 0
     for h, page in sorted(pages.items()):
@@ -158,13 +239,14 @@ def main():
             continue
         d = os.path.join(OUT, h)
         os.makedirs(d, exist_ok=True)
-        if "_media" not in page:
-            page["_media"] = fetch_media(pid, h) if pid else {}
-        write_media(page, page["_media"], d)
-        page["_og"] = og_image(page, os.path.join(d, "og.jpg"))
+        blobs = media_bytes(h, page, pid, site_url)
+        write_media(page, blobs, d)
+        page["_og"] = og_image(page, blobs, os.path.join(d, "og.jpg"))
         open(os.path.join(d, "index.html"), "w", encoding="utf-8").write(shell(index_html, h, page, site_url))
         n += 1
-    print(f"_site 생성 — 사용자 페이지 {n}개")
+    json.dump({"sig": sig, "pages": n}, open(os.path.join(OUT, "build.json"), "w"))
+    set_output("changed", "true")
+    print(f"_site 생성 — 사용자 페이지 {n}개 · 이미지 출처 {STATS}")
 
 
 if __name__ == "__main__":
