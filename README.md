@@ -38,5 +38,6 @@ docs/OPERATIONS.md         운영 안내 (주소·초대·편집·무료 한도�
 ```
 
 ## 검증
-- `python tests/verify.py` → `tests/report.md` (86개)
-- 실서버 권한 검증 → `tests/live_rules_report.md` (55개 + 방문자 13개)
+- `python tests/verify.py` → `tests/report.md` (100개)
+- 실서버 검증 → `tests/live_rules_report.md` (권한 58개 + 방문자 13개 + 정적 파일·악성 입력·백업/복구)
+- 실사용 검증 키트(체크리스트·동료 안내문·문제 기록표): Claude 문서 "AiRBorN 실사용 검증 키트"

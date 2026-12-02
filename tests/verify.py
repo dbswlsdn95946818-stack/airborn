@@ -420,7 +420,7 @@ with sync_playwright() as p:
 # ====================== R. 보안 규칙 (정적 검사) ======================
 G = "R"
 rules = open(os.path.join(ROOT, "firebase", "firestore.rules"), encoding="utf-8").read()
-check("규칙: 링크 30개 각각 형식·길이 검사 (임의 데이터 저장 차단)", "linkOk(l[29])" in rules and "x.keys().hasOnly(['id', 'title', 'url', 'enabled', 'order'])" in rules)
+check("규칙: 링크는 30개까지 (항목별 검사는 규칙 평가 한도로 불가 → 화면에서 https 만 표시)", "l.size() <= 30" in rules)
 check("규칙: 시스템 예약 주소(edit·admin 등) 신청·생성 불가", "!(h in ['edit', 'admin'" in rules)
 pg_rules = rules.split("match /pages/{handle}")[1].split("match /media")[0]
 md_rules = rules.split("match /media/{handle}")[1]

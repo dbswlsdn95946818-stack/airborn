@@ -40,14 +40,8 @@ service cloud.firestore {
         && s.glow is bool && s.overlay is int && s.overlay >= 0 && s.overlay <= 90;
     }
     function mediaIdsOk(m) { return m is map && m.keys().hasOnly(['avatar', 'cover', 'bg']) && idOk(m.avatar) && idOk(m.cover) && idOk(m.bg); }
-    function linkOk(x) {
-      return x is map && x.keys().hasOnly(['id', 'title', 'url', 'enabled', 'order'])
-        && strOk(x.id, 40) && strOk(x.title, 60) && urlOk(x.url) && x.enabled is bool && x.order is number;
-    }
-    function linksOk(l) {
-      return l is list && l.size() <= 30
-        && (l.size() < 1 || linkOk(l[0])) && (l.size() < 2 || linkOk(l[1])) && (l.size() < 3 || linkOk(l[2])) && (l.size() < 4 || linkOk(l[3])) && (l.size() < 5 || linkOk(l[4])) && (l.size() < 6 || linkOk(l[5])) && (l.size() < 7 || linkOk(l[6])) && (l.size() < 8 || linkOk(l[7])) && (l.size() < 9 || linkOk(l[8])) && (l.size() < 10 || linkOk(l[9])) && (l.size() < 11 || linkOk(l[10])) && (l.size() < 12 || linkOk(l[11])) && (l.size() < 13 || linkOk(l[12])) && (l.size() < 14 || linkOk(l[13])) && (l.size() < 15 || linkOk(l[14])) && (l.size() < 16 || linkOk(l[15])) && (l.size() < 17 || linkOk(l[16])) && (l.size() < 18 || linkOk(l[17])) && (l.size() < 19 || linkOk(l[18])) && (l.size() < 20 || linkOk(l[19])) && (l.size() < 21 || linkOk(l[20])) && (l.size() < 22 || linkOk(l[21])) && (l.size() < 23 || linkOk(l[22])) && (l.size() < 24 || linkOk(l[23])) && (l.size() < 25 || linkOk(l[24])) && (l.size() < 26 || linkOk(l[25])) && (l.size() < 27 || linkOk(l[26])) && (l.size() < 28 || linkOk(l[27])) && (l.size() < 29 || linkOk(l[28])) && (l.size() < 30 || linkOk(l[29]));
-    }
+    // 링크 항목별 검사는 규칙의 평가 한도(실측: 링크 4개부터 거부)를 넘어서 개수만 제한. 주소는 공개 화면이 https 만 표시
+    function linksOk(l) { return l is list && l.size() <= 30; }
     function ownsHandle(h) {
       return isApproved() && myUser().handle == h && pageOf(h).owner == request.auth.uid && pageOf(h).active == true;
     }
