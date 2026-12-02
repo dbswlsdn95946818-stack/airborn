@@ -63,5 +63,5 @@
       window.AiRBorN.render(root, page, { base: base, handle: handle, root: ROOT_PATH, onMissing: onMissing });
       document.title = ((page.profile && page.profile.name) || handle) + " · AiRBorN";
     })
-    .catch(function () { message("페이지를 찾을 수 없습니다", "비공개이거나 없는 페이지입니다."); });
+    .catch(function () { message("페이지를 찾을 수 없습니다", "비공개이거나 없는 페이지입니다."); document.title = "AiRBorN"; });
 })();

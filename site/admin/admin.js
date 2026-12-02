@@ -4,6 +4,7 @@ const AB = window.AiRBorN;
 const $ = id => document.getElementById(id);
 const app = $("app");
 const BASE = C.base || "/airborn/";
+const RESERVED = ["edit", "admin", "assets", "seed", "u", "api", "www", "airborn", "index", "404"];
 const HANDLE_RE = /^[a-z0-9](?:[a-z0-9-]{0,22}[a-z0-9])?$/;
 let S = null, user = null, tab = null, pages = {};
 const ACTIONS_URL = `https://github.com/${location.hostname.split(".")[0]}/${BASE.replace(/\//g, "")}/actions/workflows/pages.yml`;
@@ -101,6 +102,7 @@ function userCard(u) {
       el("button", { type: "button", class: "ed-primary ed-wide", text: "승인 → 페이지 생성", on: { click: async () => {
         const v = h.value.trim().toLowerCase();
         if (!HANDLE_RE.test(v)) { msg.textContent = "주소 형식 오류"; return; }
+        if (RESERVED.includes(v)) { msg.textContent = "시스템 예약 주소입니다 (다른 주소로)"; return; }
         if (await S.pageExists(v)) { msg.textContent = "이미 쓰이는 주소입니다"; return; }
         try { await S.approve(u.id, v, u.name); status(`@${v} 승인`, "ok"); render(); } catch (e) { msg.textContent = "실패: " + errText(e); }
       } } }),

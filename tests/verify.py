@@ -158,7 +158,15 @@ with sync_playwright() as p:
     rr, _ = rebuild(nomedia)
     check("이미지 재사용: 두 번째부터는 빌드 캐시에서", "'cache': 2" in rr.stdout and "'live': 0" in rr.stdout, rr.stdout[-160:])
     rr, o = rebuild(PAGES, "schedule")
+    check("예약 실행 + 지난번 못 만든 이미지 있음 → 다시 시도", rr.returncode == 0 and "changed=true" in o, o)
+    clean = {h: p for h, p in PAGES.items() if h != "fogtest"}
+    rebuild(clean)
+    shutil.rmtree(os.path.join(serve, "airborn")); shutil.copytree(SITE, os.path.join(serve, "airborn"))
+    rr, o = rebuild(clean, "schedule")
     check("예약 실행 + 변경 없음 → 배포 생략", rr.returncode == 0 and "changed=false" in o, o + rr.stdout[-120:])
+    open(os.path.join(work, "site", "styles.css"), "a").write("/* code change */")
+    rr, o = rebuild(clean, "schedule")
+    check("예약 실행 + 사이트 코드만 바뀜 → 다시 배포", rr.returncode == 0 and "changed=true" in o, o)
     gone = json.loads(json.dumps(PAGES)); gone["silvrki"]["active"] = False
     rr, o = rebuild(gone, "schedule")
     check("예약 실행 + 이용 중지 발생 → 다시 배포하고 그 페이지·이미지 제거", rr.returncode == 0 and "changed=true" in o and not os.path.exists(os.path.join(SITE, "silvrki")), o)
@@ -412,6 +420,8 @@ with sync_playwright() as p:
 # ====================== R. 보안 규칙 (정적 검사) ======================
 G = "R"
 rules = open(os.path.join(ROOT, "firebase", "firestore.rules"), encoding="utf-8").read()
+check("규칙: 링크 30개 각각 형식·길이 검사 (임의 데이터 저장 차단)", "linkOk(l[29])" in rules and "x.keys().hasOnly(['id', 'title', 'url', 'enabled', 'order'])" in rules)
+check("규칙: 시스템 예약 주소(edit·admin 등) 신청·생성 불가", "!(h in ['edit', 'admin'" in rules)
 pg_rules = rules.split("match /pages/{handle}")[1].split("match /media")[0]
 md_rules = rules.split("match /media/{handle}")[1]
 check("규칙: 페이지 수정 필드 허용 목록 (owner·active 제외)", "hasOnly(['published', 'profile', 'featured', 'links', 'style', 'media', 'updatedAt'])" in pg_rules)

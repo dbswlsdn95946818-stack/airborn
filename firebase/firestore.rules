@@ -18,7 +18,7 @@ service cloud.firestore {
     function pageOf(h) { return get(/databases/$(database)/documents/pages/$(h)).data; }
     function isPublic(p) { return p.published == true && p.active == true; }
 
-    function handleOk(h) { return h is string && h.matches('^[a-z0-9]([a-z0-9-]{0,22}[a-z0-9])?$'); }
+    function handleOk(h) { return h is string && h.matches('^[a-z0-9]([a-z0-9-]{0,22}[a-z0-9])?$') && !(h in ['edit', 'admin', 'assets', 'seed', 'u', 'api', 'www', 'airborn', 'index', '404']); }
     function strOk(s, max) { return s is string && s.size() <= max; }
     function hexOk(c) { return c is string && c.matches('^#[0-9a-fA-F]{6}$'); }
     function urlOk(u) { return u is string && u.size() <= 500 && (u == '' || u.matches('^https://[^\\s"<>]+$')); }
@@ -40,7 +40,14 @@ service cloud.firestore {
         && s.glow is bool && s.overlay is int && s.overlay >= 0 && s.overlay <= 90;
     }
     function mediaIdsOk(m) { return m is map && m.keys().hasOnly(['avatar', 'cover', 'bg']) && idOk(m.avatar) && idOk(m.cover) && idOk(m.bg); }
-    function linksOk(l) { return l is list && l.size() <= 30; }
+    function linkOk(x) {
+      return x is map && x.keys().hasOnly(['id', 'title', 'url', 'enabled', 'order'])
+        && strOk(x.id, 40) && strOk(x.title, 60) && urlOk(x.url) && x.enabled is bool && x.order is number;
+    }
+    function linksOk(l) {
+      return l is list && l.size() <= 30
+        && (l.size() < 1 || linkOk(l[0])) && (l.size() < 2 || linkOk(l[1])) && (l.size() < 3 || linkOk(l[2])) && (l.size() < 4 || linkOk(l[3])) && (l.size() < 5 || linkOk(l[4])) && (l.size() < 6 || linkOk(l[5])) && (l.size() < 7 || linkOk(l[6])) && (l.size() < 8 || linkOk(l[7])) && (l.size() < 9 || linkOk(l[8])) && (l.size() < 10 || linkOk(l[9])) && (l.size() < 11 || linkOk(l[10])) && (l.size() < 12 || linkOk(l[11])) && (l.size() < 13 || linkOk(l[12])) && (l.size() < 14 || linkOk(l[13])) && (l.size() < 15 || linkOk(l[14])) && (l.size() < 16 || linkOk(l[15])) && (l.size() < 17 || linkOk(l[16])) && (l.size() < 18 || linkOk(l[17])) && (l.size() < 19 || linkOk(l[18])) && (l.size() < 20 || linkOk(l[19])) && (l.size() < 21 || linkOk(l[20])) && (l.size() < 22 || linkOk(l[21])) && (l.size() < 23 || linkOk(l[22])) && (l.size() < 24 || linkOk(l[23])) && (l.size() < 25 || linkOk(l[24])) && (l.size() < 26 || linkOk(l[25])) && (l.size() < 27 || linkOk(l[26])) && (l.size() < 28 || linkOk(l[27])) && (l.size() < 29 || linkOk(l[28])) && (l.size() < 30 || linkOk(l[29]));
+    }
     function ownsHandle(h) {
       return isApproved() && myUser().handle == h && pageOf(h).owner == request.auth.uid && pageOf(h).active == true;
     }

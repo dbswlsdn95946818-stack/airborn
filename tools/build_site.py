@@ -153,7 +153,7 @@ def og_image(page, blobs, dest):
         if not raw:
             continue
         try:
-            im = Image.open(io.BytesIO(raw)).convert("RGB")
+            im = Image.open(io.BytesIO(raw), formats=["WEBP", "JPEG", "PNG"]).convert("RGB")
         except Exception:
             continue
         W, H = 1200, 630
@@ -176,7 +176,12 @@ def og_image(page, blobs, dest):
 def signature(pages):
     """공개 페이지 전체 내용의 지문 — 같으면 다시 배포할 필요 없음"""
     pub = {h: p for h, p in pages.items() if p.get("published") and p.get("active") is not False}
-    return hashlib.sha256(json.dumps(pub, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
+    code = hashlib.sha256()
+    for base, _, files in sorted(os.walk(SRC)):  # 사이트 코드가 바뀌면 데이터가 같아도 다시 배포
+        for name in sorted(files):
+            code.update(name.encode()); code.update(open(os.path.join(base, name), "rb").read())
+    code.update(open(os.path.abspath(__file__), "rb").read())
+    return hashlib.sha256((code.hexdigest() + json.dumps(pub, sort_keys=True, ensure_ascii=False, default=str)).encode()).hexdigest()
 
 
 def set_output(k, v):
@@ -223,7 +228,8 @@ def main():
     if os.environ.get("GITHUB_EVENT_NAME") == "schedule" and "--force" not in sys.argv and site_url.startswith("http"):
         live = http_get(f"{site_url}build.json?t={int(__import__('time').time())}")
         try:
-            if live and json.loads(live).get("sig") == sig:
+            prev = json.loads(live) if live else {}
+            if prev.get("sig") == sig and not prev.get("missing"):  # 지난번에 못 만든 이미지가 있으면 다시 시도
                 print("변경 없음 — 배포 건너뜀")
                 set_output("changed", "false")
                 return
@@ -244,7 +250,7 @@ def main():
         page["_og"] = og_image(page, blobs, os.path.join(d, "og.jpg"))
         open(os.path.join(d, "index.html"), "w", encoding="utf-8").write(shell(index_html, h, page, site_url))
         n += 1
-    json.dump({"sig": sig, "pages": n}, open(os.path.join(OUT, "build.json"), "w"))
+    json.dump({"sig": sig, "pages": n, "missing": STATS["missing"]}, open(os.path.join(OUT, "build.json"), "w"))
     set_output("changed", "true")
     print(f"_site 생성 — 사용자 페이지 {n}개 · 이미지 출처 {STATS}")
 

@@ -10,22 +10,23 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
-  actions: write
 
 concurrency:
-  group: pages
+  group: pages-${{ github.event.schedule == '41 3 */10 * *' && 'keepalive' || 'build' }}
   cancel-in-progress: false
 
 jobs:
   build:
     if: github.event.schedule != '41 3 */10 * *'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     outputs:
       changed: ${{ steps.build.outputs.changed }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -33,7 +34,7 @@ jobs:
       - uses: actions/cache/restore@v4
         with:
           path: .cache/media
-          key: media-${{ github.run_id }}
+          key: media-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: media-
       - id: build
         run: python tools/build_site.py
@@ -41,7 +42,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: .cache/media
-          key: media-${{ github.run_id }}
+          key: media-${{ github.run_id }}-${{ github.run_attempt }}
       - if: steps.build.outputs.changed == 'true'
         uses: actions/upload-pages-artifact@v3
         with:
@@ -50,6 +51,9 @@ jobs:
     needs: build
     if: needs.build.outputs.changed == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -59,6 +63,8 @@ jobs:
   keepalive:
     if: github.event.schedule == '41 3 */10 * *'
     runs-on: ubuntu-latest
+    permissions:
+      actions: write
     steps:
       - run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/pages.yml/enable"
         env:

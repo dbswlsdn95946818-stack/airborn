@@ -25,6 +25,7 @@ function status(t, cls) { const s = $("status"); s.textContent = t || ""; s.clas
 const isHttps = u => !!AB.safeUrl(u);
 const clone = o => JSON.parse(JSON.stringify(o));
 const uid = () => Math.random().toString(36).slice(2, 10);
+const RESERVED = ["edit", "admin", "assets", "seed", "u", "api", "www", "airborn", "index", "404"];
 const snapshot = () => JSON.stringify([page, mediaDirty]);
 
 // ---------- 이미지: 브라우저에서 줄이고 압축 ----------
@@ -129,6 +130,7 @@ async function screenRequest() {
     el("label", { class: "ed-f" }, ["원하는 주소 (영문 소문자·숫자·-)", h]), url,
     el("button", { type: "button", class: "ed-primary ed-wide", text: "신청하기", on: { click: async () => {
       if (!HANDLE_RE.test(h.value)) { msg.textContent = "주소는 영문 소문자·숫자·- 로 1~24자, 처음과 끝은 -가 아니어야 합니다"; return; }
+      if (RESERVED.includes(h.value)) { msg.textContent = "이 주소는 시스템에서 쓰고 있어 고를 수 없습니다"; return; }
       if (!name.value.trim()) { msg.textContent = "표시 이름을 입력하세요"; return; }
       try { await S.requestAccess(user.uid, user.email, name.value.trim(), h.value, inviteCode); boot(); }
       catch (e) { msg.textContent = "신청 실패: " + (e.code || e.message); }
@@ -321,7 +323,7 @@ async function doSave() {
   $("btn-save").disabled = true; status("저장 중…");
   try {
     await S.savePage(handle, page, mediaDirty ? media : null);
-    mediaDirty = false; saved = snapshot(); changed(); status("저장됨 · 공개 페이지에 바로 반영", "ok");
+    mediaDirty = false; saved = snapshot(); changed(); status(page.published ? "저장됨 · 공개 페이지에 바로 반영" : "저장됨 · 비공개 상태", "ok");
   } catch (e) { $("btn-save").disabled = false; status("저장 실패: " + (e.code || e.message), "err"); }
 }
 
