@@ -60,7 +60,8 @@ service cloud.firestore {
         && (!('inviteCode' in request.resource.data) || (
               request.resource.data.inviteCode is string
               && exists(/databases/$(database)/documents/invites/$(request.resource.data.inviteCode))
-              && get(/databases/$(database)/documents/invites/$(request.resource.data.inviteCode)).data.active == true)));
+              && get(/databases/$(database)/documents/invites/$(request.resource.data.inviteCode)).data.active == true
+              && get(/databases/$(database)/documents/invites/$(request.resource.data.inviteCode)).data.expiresAt > request.time)));
       // 본인은 대기 중일 때 이름·희망 주소만 수정
       allow update: if isOperator() || (
         signedIn() && request.auth.uid == uid && resource.data.status == 'pending'
