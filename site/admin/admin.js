@@ -5,7 +5,9 @@ const $ = id => document.getElementById(id);
 const app = $("app");
 const BASE = C.base || "/airborn/";
 const HANDLE_RE = /^[a-z0-9](?:[a-z0-9-]{0,22}[a-z0-9])?$/;
-let S = null, user = null, tab = "pending", pages = {};
+let S = null, user = null, tab = null, pages = {};
+const ACTIONS_URL = `https://github.com/${location.hostname.split(".")[0]}/${BASE.replace(/\//g, "")}/actions/workflows/pages.yml`;
+const SYNC_NOTE = "남은 이미지·공유 카드는 15분 내 자동 정리";
 
 function el(tag, attrs, kids) {
   const e = document.createElement(tag);
@@ -43,14 +45,47 @@ async function render() {
   try { users = await S.listUsers(); pages = Object.fromEntries((await S.listPages()).map(p => [p.id, p])); }
   catch (e) { app.append(el("section", { class: "ed-card ed-narrow" }, [el("h2", { text: "운영자 권한이 없습니다" }), el("p", { class: "ed-muted", text: `${user.email} 계정은 운영자 목록에 없습니다.` })])); return; }
   const by = s => users.filter(u => (u.status || "pending") === s);
-  const tabs = [["pending", `대기 ${by("pending").length}`], ["approved", `승인됨 ${by("approved").length}`], ["suspended", `중지 ${by("suspended").length}`], ["invites", "초대"], ["data", "백업·복구"]];
+  if (!tab) tab = by("pending").length ? "pending" : "overview";
+  const tabs = [["overview", "현황"], ["pending", `대기 ${by("pending").length}`], ["approved", `승인됨 ${by("approved").length}`], ["suspended", `중지 ${by("suspended").length}`], ["invites", "초대"], ["data", "백업·복구"]];
   app.append(el("div", { class: "ed-row ad-tabs" }, tabs.map(([k, t]) =>
     el("button", { type: "button", class: "ed-ghost" + (tab === k ? " on" : ""), text: t, on: { click: () => { tab = k; render(); } } }))));
+  if (tab === "overview") return renderOverview(users);
   if (tab === "invites") return renderInvites();
   if (tab === "data") return renderData(users);
   const list = by(tab);
   if (!list.length) app.append(el("p", { class: "ed-muted ed-center", text: "해당하는 사용자가 없습니다." }));
   list.forEach(u => app.append(userCard(u)));
+}
+
+const STATUS_KO = { pending: "대기", approved: "승인됨", suspended: "중지" };
+function when(ts) {
+  const d = ts && (ts.toDate ? ts.toDate() : ts.seconds ? new Date(ts.seconds * 1000) : null);
+  return d ? `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}` : "-";
+}
+function renderOverview(users) {
+  const pub = users.filter(u => pages[u.handle] && pages[u.handle].published && pages[u.handle].active !== false).length;
+  const count = s => users.filter(u => (u.status || "pending") === s).length;
+  app.append(el("p", { class: "ed-muted", text: `전체 ${users.length}명 · 대기 ${count("pending")} · 승인됨 ${count("approved")} (공개 ${pub}) · 중지 ${count("suspended")}` }));
+  const order = { pending: 0, approved: 1, suspended: 2 };
+  const rows = users.slice().sort((a, b) => (order[a.status || "pending"] - order[b.status || "pending"]) || String(a.handle || "").localeCompare(String(b.handle || "")));
+  const table = el("div", { class: "ad-table" }, [el("div", { class: "ad-tr ad-th" }, ["이름 · 이메일", "상태", "주소", "공개", "마지막 수정", ""].map(t => el("span", { text: t })))]);
+  for (const u of rows) {
+    const st = u.status || "pending", pg = pages[u.handle];
+    const url = u.handle ? location.origin + BASE + u.handle + "/" : "";
+    const copy = url ? el("button", { type: "button", class: "ed-ghost ad-mini", text: "주소 복사", on: { click: async e => {
+      try { await navigator.clipboard.writeText(url); e.target.textContent = "복사됨"; } catch (x) { prompt("주소", url); } } } }) : el("span");
+    table.append(el("div", { class: "ad-tr" + (st === "pending" ? " ad-hl" : "") }, [
+      el("span", {}, [el("b", { text: u.name || "(이름 없음)" }), el("small", { text: u.email || "" })]),
+      el("span", { class: "ad-st ad-st-" + st, text: STATUS_KO[st] || st }),
+      u.handle ? el("a", { href: url, target: "_blank", rel: "noopener", text: "@" + u.handle }) : el("span", { class: "ed-muted", text: st === "pending" ? `희망: ${u.requestedHandle || "-"}` : "-" }),
+      el("span", { text: pg ? (pg.active === false ? "내려감" : pg.published ? "공개" : "비공개") : "-" }),
+      el("span", { text: pg ? when(pg.updatedAt) : when(u.createdAt) }),
+      copy]));
+  }
+  app.append(el("section", { class: "ed-card" }, [table]));
+  app.append(el("section", { class: "ed-card" }, [el("h2", { text: "지금 반영" }),
+    el("p", { class: "ed-muted", text: "페이지 내용(링크·글·공개 여부)은 저장 즉시 반영됩니다. 공개 주소에 남는 정적 파일(이미지·공유 미리보기 카드)은 15분마다 확인해 바뀐 게 있을 때만 다시 만듭니다. 이용 중지·비공개·삭제 직후 바로 지우려면 아래 페이지에서 Run workflow 를 누르세요 (GitHub 로그인 필요, 2~3분 소요)." }),
+    el("a", { class: "ed-ghost ed-wide", href: ACTIONS_URL, target: "_blank", rel: "noopener", text: "GitHub Actions 열기 ↗" })]));
 }
 
 function userCard(u) {
@@ -79,16 +114,16 @@ function userCard(u) {
   if (u.handle && pg) {
     row.append(el("a", { class: "ed-ghost", href: url, target: "_blank", rel: "noopener", text: "페이지 ↗" }),
       el("a", { class: "ed-ghost", href: `../edit/?h=${u.handle}`, text: "대리 편집" }),
-      el("button", { type: "button", class: "ed-ghost", text: pg.published ? "비공개로" : "공개로", on: { click: async () => { await S.setPublished(u.handle, !pg.published); render(); } } }));
+      el("button", { type: "button", class: "ed-ghost", text: pg.published ? "비공개로" : "공개로", on: { click: async () => { await S.setPublished(u.handle, !pg.published); if (pg.published) status(SYNC_NOTE, "ok"); render(); } } }));
   }
   if (st === "approved")
     row.append(el("button", { type: "button", class: "ed-ghost ed-danger", text: "이용 중지", on: { click: async () => {
-      if (confirm(`@${u.handle} 를 중지할까요? 공개 페이지가 내려가고 편집이 막힙니다.`)) { await S.setStatus(u.id, u.handle, "suspended"); render(); } } } }));
+      if (confirm(`@${u.handle} 를 중지할까요? 공개 페이지가 내려가고 편집이 막힙니다.`)) { await S.setStatus(u.id, u.handle, "suspended"); status(SYNC_NOTE, "ok"); render(); } } } }));
   else
     row.append(el("button", { type: "button", class: "ed-ghost", text: u.handle ? "다시 허용" : "대기로 되돌리기", on: { click: async () => { await S.setStatus(u.id, u.handle, u.handle ? "approved" : "pending"); render(); } } }));
   row.append(el("button", { type: "button", class: "ed-ghost ed-danger", text: "삭제", on: { click: async () => {
     if (!confirm(`${u.name} 계정 정보와 @${u.handle || "-"} 페이지를 삭제합니다. 되돌리려면 백업 파일이 필요합니다. 먼저 백업을 내려받고 진행할까요?`)) return;
-    try { await backupNow("before-delete"); await S.removeUser(u.id, u.handle); status("삭제됨 · 백업 파일 저장됨", "ok"); render(); } catch (e) { msg.textContent = "실패: " + errText(e); }
+    try { await backupNow("before-delete"); await S.removeUser(u.id, u.handle); status("삭제됨 · 백업 저장 · " + SYNC_NOTE, "ok"); render(); } catch (e) { msg.textContent = "실패: " + errText(e); }
   } } }));
   card.append(row, msg);
   return card;
