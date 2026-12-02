@@ -145,10 +145,10 @@ with sync_playwright() as p:
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(http.server.SimpleHTTPRequestHandler, directory=serve))
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     live = f"http://127.0.0.1:{srv.server_address[1]}/airborn/"
-    def rebuild(pages, event="push", extra=()):
+    def rebuild(pages, event="push", extra=(), env_extra=None):
         fx = os.path.join(work, "pages2.json"); json.dump(pages, open(fx, "w"))
         out = os.path.join(work, "gh_out"); open(out, "w").close()
-        e = dict(os.environ, AB_SITE_URL=live, GITHUB_EVENT_NAME=event, GITHUB_OUTPUT=out)
+        e = dict(os.environ, AB_SITE_URL=live, GITHUB_EVENT_NAME=event, GITHUB_OUTPUT=out, **(env_extra or {}))
         rr = subprocess.run([sys.executable, os.path.join(work, "tools", "build_site.py"), "--fixture", fx, *extra], env=e, capture_output=True, text=True)
         return rr, open(out).read()
     shutil.rmtree(os.path.join(work, ".cache"), ignore_errors=True)
@@ -174,6 +174,33 @@ with sync_playwright() as p:
     out = os.path.join(work, "gh_out"); open(out, "w").close()
     rr = subprocess.run([sys.executable, os.path.join(work, "tools", "build_site.py")], env=dict(os.environ, GITHUB_OUTPUT=out, AB_SITE_URL="https://example.github.io/airborn/", HTTPS_PROXY="http://127.0.0.1:9"), capture_output=True, text=True)
     check("페이지 목록 실패 → 빌드 실패로 직전 배포 유지 (빈 사이트 배포 안 함)", rr.returncode != 0 and "changed=false" in open(out).read(), rr.stdout[-120:])
+    # --- 자동 반영 연동: 변경 시각·실행 경로와 무관한 생략·형식 검증·캐시 정리 ---
+    srv2 = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(http.server.SimpleHTTPRequestHandler, directory=serve))
+    threading.Thread(target=srv2.serve_forever, daemon=True).start()
+    live = f"http://127.0.0.1:{srv2.server_address[1]}/airborn/"
+    T1 = {"AB_CHANGE_AT": "2026-12-03T01:00:00.123456Z"}
+    rr, o = rebuild(clean, "push", env_extra=T1)
+    bj = json.load(open(os.path.join(SITE, "build.json")))
+    check("build.json: 마지막 반영 시각·반영한 변경 시각·실행 정보 기록", bj["changeAt"] == T1["AB_CHANGE_AT"] and bj["changeAtMs"] == 1796259600123 and bj["builtAt"].endswith("Z") and "oversize" in bj, str(bj)[:200])
+    shutil.rmtree(os.path.join(serve, "airborn")); shutil.copytree(SITE, os.path.join(serve, "airborn"))
+    rr, o = rebuild(clean, "workflow_dispatch", env_extra=T1)
+    check("자동 반영 호출이어도 바뀐 게 없으면 배포 생략", "changed=false" in o, o)
+    rr, o = rebuild(clean, "workflow_dispatch", env_extra={"AB_CHANGE_AT": "2026-12-03T01:05:00Z"})
+    check("공개 변경 시각이 바뀌면 다시 배포 (감시기와 짝)", "changed=true" in o, o)
+    fake = "data:image/webp;base64," + base64.b64encode(b"<html><script>alert(1)</script></html>").decode()
+    bad = json.loads(json.dumps(clean)); bad["silvrki"]["media"]["bg"] = mid(fake); bad["silvrki"]["_media"] = {"avatar": S_AV, "cover": S_CV, "bg": fake}
+    rr, o = rebuild(bad, "push", ["--force"])
+    bj = json.load(open(os.path.join(SITE, "build.json")))
+    check("이미지로 위장한 데이터(HTML)는 공개 파일로 쓰지 않음", not os.path.exists(os.path.join(SITE, "silvrki", "m", mid(fake))) and bj["invalid"] == 1, str(bj)[:160])
+    big_page = json.loads(json.dumps(clean)); big_page["silvrki"]["links"] = big_page["silvrki"]["links"] + [{"id": "x", "title": "A" * 45000, "url": "https://e.com", "enabled": True, "order": 9}]
+    rr, o = rebuild(big_page, "push", ["--force"])
+    check("비정상적으로 큰 페이지 문서 감지 (build.json oversize)", json.load(open(os.path.join(SITE, "build.json")))["oversize"] == ["silvrki"])
+    open(os.path.join(work, ".cache", "media", "deadbeef0000.webp"), "wb").write(b"x")
+    rr, o = rebuild(clean, "push", ["--force"])
+    check("빌드 캐시: 공개되지 않은 이미지(삭제·교체된 것) 정리", not os.path.exists(os.path.join(work, ".cache", "media", "deadbeef0000.webp")) and os.path.exists(os.path.join(work, ".cache", "media", mid(S_AV))))
+    srv2.shutdown()
+    wf = open(os.path.join(ROOT, ".github", "workflows", "pages.yml"), encoding="utf-8").read()
+    check("배포 산출물(공개 저장소에서 내려받기 가능) 보관 1일", "retention-days: 1" in wf)
     subprocess.run([sys.executable, os.path.join(work, "tools", "build_site.py"), "--fixture", fix], env=env, capture_output=True, text=True)  # 이후 화면 검사용 원상 복구
     allhtml = "".join(open(os.path.join(dp, f), encoding="utf-8").read() for dp, _, fs in os.walk(SITE) for f in fs if f.endswith(".html"))
     check("모든 HTML 인라인 스크립트 없음 (CSP script-src self)", not re.search(r"<script(?![^>]*\bsrc=)[^>]*>", allhtml))
@@ -244,18 +271,25 @@ with sync_playwright() as p:
     pg.goto(BASE + "edit/?invite=inv12345", wait_until="networkidle"); pg.wait_for_timeout(300)
     check("초대 링크: 'AiRBorN 초대' 로그인 화면", pg.get_by_role("heading", name="AiRBorN 초대").count() == 1)
     pg.get_by_role("button", name="Google로 로그인").click(); pg.wait_for_timeout(400)
-    check("첫 로그인: 페이지 신청 (초대 안내)", pg.get_by_role("heading", name="페이지 신청").count() == 1 and "초대 링크로" in pg.locator(".ed-card").inner_text())
+    check("첫 로그인(초대): 바로 '내 페이지 만들기'", pg.get_by_role("heading", name="내 페이지 만들기").count() == 1 and "한 번만" in pg.locator(".ed-card").inner_text())
     inputs = pg.locator(".ed-card input")
-    inputs.nth(1).fill("Bad Handle!"); pg.get_by_role("button", name="신청하기").click(); pg.wait_for_timeout(150)
-    check("신청: 잘못된 주소 형식 거부", "영문 소문자" in pg.locator(".ed-err").inner_text())
-    inputs.nth(1).fill("tester-1"); pg.get_by_role("button", name="신청하기").click(); pg.wait_for_timeout(300)
+    inputs.nth(1).fill("Bad Handle!"); pg.get_by_role("button", name="페이지 만들기").click(); pg.wait_for_timeout(150)
+    check("주소 형식 오류 거부", "영문 소문자" in pg.locator(".ed-err").inner_text())
+    inputs.nth(1).fill("admin"); pg.get_by_role("button", name="페이지 만들기").click(); pg.wait_for_timeout(150)
+    check("예약 주소(admin) 거부", "시스템에서 쓰고" in pg.locator(".ed-err").inner_text())
+    inputs.nth(1).fill("tester-1"); pg.get_by_role("button", name="페이지 만들기").click(); pg.wait_for_timeout(700)
     st = pg.evaluate("JSON.parse(localStorage.getItem('ab-mock'))")
-    check("신청 후 승인 대기 + 초대 코드 기록 (스스로 승인 불가)", pg.get_by_role("heading", name="승인 대기 중").count() == 1 and st["users"]["u1"]["inviteCode"] == "inv12345" and st["users"]["u1"]["status"] == "pending")
-    pg.evaluate("""() => { const s = JSON.parse(localStorage.getItem('ab-mock')); s.users.u1.status='approved'; s.users.u1.handle='tester-1';
-      s.pages['tester-1'] = {owner:'u1', published:false, active:true, profile:{name:'Tester',bio:''}, featured:{enabled:true,title:'',subtitle:'',url:''}, links:[],
-        style:{bg:'#060807',bg2:'#060807',text:'#d6dedb',accent:'#3fe0a8',button:'glass',shape:'rounded',glow:true,overlay:60}, media:{avatar:'',cover:'',bg:''}};
-      localStorage.setItem('ab-mock', JSON.stringify(s)); }""")
-    pg.get_by_role("button", name="새로고침").click(); pg.wait_for_timeout(600)
+    check("초대 = 사전 승인: 운영자 없이 즉시 편집 화면 + 초대 1회 사용 처리", st["users"]["u1"]["status"] == "approved" and st["pages"]["tester-1"]["owner"] == "u1"
+          and st["pages"]["tester-1"]["published"] is False and st["invites"]["inv12345"]["active"] is False and st["invites"]["inv12345"]["usedBy"] == "u1")
+    ctx2, pg2, *_ = new_page(b, **MOBILE)
+    pg2.add_init_script("if(!sessionStorage.getItem('s')){localStorage.setItem('ab-mock', JSON.stringify({users:{},pages:{},media:{},invites:{},auth:null,operator:false,calls:[]}));sessionStorage.setItem('s','1')}")
+    pg2.goto(BASE + "edit/", wait_until="networkidle"); pg2.wait_for_timeout(300)
+    pg2.get_by_role("button", name="Google로 로그인").click(); pg2.wait_for_timeout(400)
+    pg2.locator(".ed-card input").nth(1).fill("walkin"); pg2.get_by_role("button", name="신청하기").click(); pg2.wait_for_timeout(400)
+    st2 = pg2.evaluate("JSON.parse(localStorage.getItem('ab-mock'))")
+    check("초대 없이 신청: 승인 대기 (스스로 승인 불가)", pg2.get_by_role("heading", name="승인 대기 중").count() == 1 and st2["users"]["u1"]["status"] == "pending" and "walkin" not in st2["pages"])
+    ctx2.close()
+    check("첫 사용 3단계 안내 표시", pg.locator("#ed-guide").count() == 1 and "페이지 공개" in pg.locator("#ed-guide").inner_text())
     check("승인 후 편집 화면 (@tester-1)", pg.locator("#ed-title").inner_text() == "@tester-1" and pg.locator(".ed-form").is_visible())
     card = lambda i: pg.locator(".ed-form > .ed-card").nth(i)
     card(1).locator("input[type=text]").fill("Mina")
@@ -309,6 +343,7 @@ with sync_playwright() as p:
     check("이미지 압축: 프로필 정사각", av.size[0] == av.size[1] <= 320, str(av.size))
     check("저장: 스타일 값", d["style"]["accent"] == "#ff3366" and d["style"]["button"] == "outline" and d["style"]["shape"] == "pill" and d["style"]["overlay"] == 40 and d["published"] is True, str(d["style"]))
     check("저장 후 '저장됨'", "저장됨" in pg.locator("#status").inner_text())
+    check("공개 상태 저장 → 공개 변경 표시 기록 (자동 반영 감시기가 감지)", st.get("changes", 0) > 0)
     card(1).locator("input[type=text]").fill("Mina 2")
     pg.get_by_role("button", name="저장 · 바로 공개 반영").click(); pg.wait_for_timeout(500)
     st2 = pg.evaluate("JSON.parse(localStorage.getItem('ab-mock'))")
@@ -338,6 +373,7 @@ with sync_playwright() as p:
         ctx, pg, *_ = new_page(b, user_agent=ua, viewport={"width": 390, "height": 800})
         pg.add_init_script("localStorage.setItem('ab-mock', " + json.dumps(json.dumps({**st0, "auth": None})) + ")")
         pg.goto(BASE + "edit/?invite=abc", wait_until="networkidle"); pg.wait_for_timeout(500)
+        check(f"앱 안 브라우저({ua_name}): 외부 브라우저 자동 시도 1회 기록", pg.evaluate("sessionStorage.getItem('ab-ext')") == "1")
         check(f"앱 안 브라우저({ua_name}): 구글 로그인 대신 외부 브라우저 안내", pg.locator("#ed-inapp").count() == 1 and pg.get_by_role("button", name=want).count() == 1 and pg.get_by_role("button", name="Google로 로그인").count() == 0)
         ctx.close()
 
@@ -354,7 +390,12 @@ with sync_playwright() as p:
                          "u8": {"email": "dup@example.com", "name": "Dup", "requestedHandle": "taken", "status": "pending", "handle": None}},
                "pages": {"taken": {"owner": "x", "published": True, "active": True, "profile": {"name": "t"}, "links": []}, "legacy": json.loads(json.dumps(PAGES["legacy"]))},
                "media": {}, "invites": {}, "auth": {"uid": "op", "email": "op@example.com", "name": "Op"}, "operator": True, "calls": []}
+    opstate["changes"] = int(time.time() * 1000) - 40 * 60000
+    opstate["invites"]["usedinv"] = {"note": "Newbie", "active": False, "usedBy": "u7", "createdAt": 1, "expiresAt": 9999999999999}
     ctx, pg, errs, reqs, dialogs = new_page(b, **MOBILE, accept_downloads=True)
+    RUNS = {"workflow_runs": [{"event": "workflow_dispatch", "status": "completed", "conclusion": "failure", "created_at": "2026-12-03T01:00:00Z", "html_url": "https://github.com/x/airborn/actions/runs/2"},
+                              {"event": "push", "status": "completed", "conclusion": "success", "created_at": "2026-12-03T00:50:00Z", "html_url": "https://github.com/x/airborn/actions/runs/1"}]}
+    pg.route("https://api.github.com/**", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps(RUNS), headers={"Access-Control-Allow-Origin": "*"}))
     pg.add_init_script("if(!sessionStorage.getItem('seeded')){localStorage.setItem('ab-mock', " + json.dumps(json.dumps(opstate)) + ");sessionStorage.setItem('seeded','1')}")
     pg.goto(BASE + "admin/", wait_until="networkidle"); pg.wait_for_timeout(500)
     check("운영자: 대기 2명 + 초대 표시", "대기 2" in pg.locator(".ad-tabs").inner_text() and pg.locator(".ad-tag").count() == 1)
@@ -372,10 +413,19 @@ with sync_playwright() as p:
     pg.locator(".ed-card").filter(has_text="Newbie").get_by_role("button", name="이용 중지").click(); pg.wait_for_timeout(400)
     s = pg.evaluate("JSON.parse(localStorage.getItem('ab-mock'))")
     check("운영자: 이용 중지 → 페이지 비활성", s["users"]["u7"]["status"] == "suspended" and s["pages"]["newbie"]["active"] is False)
-    check("이용 중지 후 정적 파일 정리 안내 표시", "15분" in pg.locator("#status").inner_text())
+    check("이용 중지 후 정적 파일 정리 안내 표시", "자동 반영" in pg.locator("#status").inner_text())
     pg.get_by_role("button", name="현황").click(); pg.wait_for_timeout(300)
     ov = pg.locator(".ad-table").inner_text()
     check("현황: 사용자별 상태·주소·공개 여부 한눈에", all(k in ov for k in ("Newbie", "new@example.com", "중지", "@newbie", "내려감", "Dup", "대기", "희망: taken")), ov[:160])
+    pg.wait_for_timeout(800)
+    check("현황: 변경 직후엔 '미반영 변경 있음'(정상 대기)", "미반영 변경 있음" in pg.locator("#ad-sync-state").inner_text())
+    pg.evaluate("() => { const s = JSON.parse(localStorage.getItem('ab-mock')); s.changes = Date.now() - 40*60000; localStorage.setItem('ab-mock', JSON.stringify(s)); }")
+    pg.get_by_role("button", name="대기", exact=False).first.click(); pg.wait_for_timeout(200); pg.get_by_role("button", name="현황").click(); pg.wait_for_timeout(800)
+    sync = pg.locator("#ad-sync").inner_text()
+    check("현황: 자동 반영 상태 — 미반영 30분 넘으면 경고 + 최근 빌드 실패 표시", "미반영 변경 40분째" in sync and "최근 빌드 실패" in sync and "실패" in sync and "成功" not in sync and "성공" in sync and "null" not in sync, repr(sync[:300]))
+    pg.get_by_role("button", name="초대", exact=True).click(); pg.wait_for_timeout(400)
+    check("초대 목록: 누가 썼는지 표시 (1회용)", "사용됨 · new@example.com" in pg.locator(".ed-card", has_text="Newbie").inner_text())
+    pg.get_by_role("button", name="현황").click(); pg.wait_for_timeout(300)
     check("현황: 지금 반영 링크 (GitHub Actions 수동 실행)", pg.get_by_role("link", name="GitHub Actions 열기 ↗").get_attribute("href").endswith("/airborn/actions/workflows/pages.yml"))
     pg.get_by_role("button", name="초대", exact=True).click(); pg.wait_for_timeout(300)
     pg.locator(".ed-card").first.locator("input[type=text]").fill("friend A")
@@ -385,11 +435,20 @@ with sync_playwright() as p:
     pg.wait_for_timeout(2700)
     check("초대: 목록·취소 버튼", pg.locator(".ed-card", has_text="friend A").get_by_role("button", name="취소").count() == 1)
     pg.get_by_role("button", name="백업·복구").click(); pg.wait_for_timeout(300)
+    pc = pg.locator("#ad-pass")
+    pc.locator("input").nth(0).fill("short"); pc.locator("input").nth(1).fill("short"); pc.get_by_role("button", name="이 암호로 설정").click()
+    check("백업 암호: 8자 미만 거부", "8자 이상" in pc.inner_text())
+    pc.locator("input").nth(0).fill("test-pass-1234"); pc.locator("input").nth(1).fill("test-pass-1234"); pc.get_by_role("button", name="이 암호로 설정").click()
     with pg.expect_download() as dl:
         pg.get_by_role("button", name="지금 백업 내려받기").click()
     bkpath = dl.value.path()
-    bk = json.load(open(bkpath, encoding="utf-8"))
-    check("백업: 전체 JSON 내려받기 (users·pages·media·invites)", bk["app"] == "airborn" and all(k in bk for k in ("users", "pages", "media", "invites")) and len(bk["users"]) == 2)
+    raw = open(bkpath, encoding="utf-8").read(); bk = json.loads(raw)
+    check("백업: 암호로 잠긴 파일 (이메일·사진·초대 코드가 평문으로 없음)", bk["app"] == "airborn-backup" and bk["cipher"] == "AES-256-GCM" and bk["iter"] >= 300000
+          and "@example.com" not in raw and "data:image" not in raw and "inv" not in raw.replace("invites", "") and dl.value.suggested_filename.endswith("-locked.json"))
+    plain = pg.evaluate("async f => { const m = await import('./admin.js'); return await m.decryptBackup(f, 'test-pass-1234'); }", bk)
+    check("백업: 암호로 풀면 전체 데이터 (users·pages·media·invites)", plain["app"] == "airborn" and all(k in plain for k in ("users", "pages", "media", "invites")) and len(plain["users"]) == 2)
+    wrong = pg.evaluate("async f => { const m = await import('./admin.js'); try { await m.decryptBackup(f, 'wrong-pass-0000'); return 'opened'; } catch (e) { return e.message; } }", bk)
+    check("백업: 틀린 암호로는 열리지 않음", "틀렸" in wrong)
     with pg.expect_download() as dl2:
         pg.get_by_role("button", name="v2 로 변환").click()
     pg.wait_for_timeout(700)
@@ -425,12 +484,16 @@ check("규칙: 시스템 예약 주소(edit·admin 등) 신청·생성 불가", 
 pg_rules = rules.split("match /pages/{handle}")[1].split("match /media")[0]
 md_rules = rules.split("match /media/{handle}")[1]
 check("규칙: 페이지 수정 필드 허용 목록 (owner·active 제외)", "hasOnly(['published', 'profile', 'featured', 'links', 'style', 'media', 'updatedAt'])" in pg_rules)
-check("규칙: 페이지 생성·삭제는 운영자만", "allow create, delete: if isOperator()" in pg_rules)
+check("규칙: 페이지 삭제는 운영자만, 생성은 운영자 또는 유효 초대의 1회 가입", "allow delete: if isOperator() && handleOk(handle);" in pg_rules and "allow create: if (isOperator() && handleOk(handle)) || joinPageOk(handle);" in pg_rules)
+check("규칙: 초대 가입 = 계정·페이지·초대 사용 처리를 서로 확인 (getAfter), 기존 계정 불가, 기본값 페이지만",
+      all(k in rules for k in ("getAfter(inviteDoc(u.inviteCode)).data.usedBy == uid", "!exists(/databases/$(database)/documents/users/$(request.auth.uid))",
+                               "p.published == false", "p.links == []", "resource.data.active == true && resource.data.expiresAt > request.time")))
+check("규칙: 공개 변경 표시(meta/changes)는 시각 하나만, 승인된 사용자·운영자만 기록", "match /meta/{id}" in rules and "request.resource.data.keys().hasOnly(['at']) && request.resource.data.at == request.time" in rules)
 check("규칙: 본인 페이지만 (승인·배정 주소·주인·활성)", "myUser().handle == h && pageOf(h).owner == request.auth.uid && pageOf(h).active == true" in rules)
 check("규칙: 프로필·대표·스타일·이미지ID 허용 목록과 형식", all(x in rules for x in ("hasOnly(['name', 'bio'])", "hasOnly(['enabled', 'title', 'subtitle', 'url'])", "hasOnly(['bg', 'bg2', 'text', 'accent', 'button', 'shape', 'glow', 'overlay'])", "hexOk(s.bg)", "idOk(m.avatar)")))
 check("규칙: 이미지 문서 — 주인만 쓰기·크기 제한·공개 페이지 것만 공개", "ownsHandle(handle)" in md_rules and "imgOk(request.resource.data.cover, 450000)" in md_rules and "isPublic(pageOf(handle))" in md_rules)
 check("규칙: 본인 신청은 '대기'로만 + 초대 코드는 유효한 것만", "request.resource.data.status == 'pending' && request.resource.data.handle == null" in rules and "invites/$(request.resource.data.inviteCode)).data.active == true" in rules)
-check("규칙: 사용자·초대 목록은 운영자만", rules.split("match /users/{uid}")[1].split("allow create")[0].count("allow list: if isOperator();") == 1 and "allow list, create, update, delete: if isOperator();" in rules)
+check("규칙: 사용자·초대 목록은 운영자만", rules.split("match /users/{uid}")[1].split("allow create")[0].count("allow list: if isOperator();") == 1 and "allow list, create, delete: if isOperator();" in rules and "allow update: if isOperator() || joinInviteOk(code);" in rules)
 check("규칙: 운영자는 이메일 인증된 지정 계정만", "email_verified == true" in rules and "__OPERATOR_EMAILS__" in rules)
 check("규칙: 나머지 모든 경로 차단", "match /{document=**} { allow read, write: if false; }" in rules)
 

@@ -42,6 +42,40 @@ service cloud.firestore {
     function mediaIdsOk(m) { return m is map && m.keys().hasOnly(['avatar', 'cover', 'bg']) && idOk(m.avatar) && idOk(m.cover) && idOk(m.bg); }
     // 링크 항목별 검사는 규칙의 평가 한도(실측: 링크 4개부터 거부)를 넘어서 개수만 제한. 주소는 공개 화면이 https 만 표시
     function linksOk(l) { return l is list && l.size() <= 30; }
+    // ---- 초대 = 사전 승인 (계정 승인 + 빈 페이지 생성 + 초대 사용 처리를 같은 일괄 쓰기에서, 셋이 서로 확인) ----
+    function inviteDoc(code) { return /databases/$(database)/documents/invites/$(code); }
+    function joinUserOk(uid) {
+      let u = request.resource.data;
+      return u.keys().hasOnly(['email', 'name', 'requestedHandle', 'status', 'handle', 'inviteCode', 'createdAt'])
+        && u.status == 'approved' && u.handle == u.requestedHandle && handleOk(u.handle)
+        && u.email == request.auth.token.email && strOk(u.name, 40) && u.createdAt == request.time
+        && u.inviteCode is string && exists(inviteDoc(u.inviteCode))
+        && get(inviteDoc(u.inviteCode)).data.active == true && get(inviteDoc(u.inviteCode)).data.expiresAt > request.time
+        && getAfter(inviteDoc(u.inviteCode)).data.usedBy == uid
+        && getAfter(/databases/$(database)/documents/pages/$(u.handle)).data.owner == uid;
+    }
+    function joinPageOk(h) {
+      let me = getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+      let p = request.resource.data;
+      return signedIn() && handleOk(h) && !exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && me.status == 'approved' && me.handle == h && me.inviteCode is string
+        && getAfter(inviteDoc(me.inviteCode)).data.usedBy == request.auth.uid
+        && p.keys().hasOnly(['owner', 'published', 'active', 'profile', 'featured', 'links', 'style', 'media', 'createdAt', 'updatedAt'])
+        && p.owner == request.auth.uid && p.published == false && p.active == true
+        && p.profile.keys().hasOnly(['name', 'bio']) && strOk(p.profile.name, 40) && p.profile.bio == ''
+        && p.featured == {'enabled': true, 'title': '', 'subtitle': '', 'url': ''} && p.links == []
+        && p.style == {'bg': '#060807', 'bg2': '#060807', 'text': '#d6dedb', 'accent': '#3fe0a8', 'button': 'glass', 'shape': 'rounded', 'glow': true, 'overlay': 60}
+        && p.media == {'avatar': '', 'cover': '', 'bg': ''} && p.createdAt == request.time && p.updatedAt == request.time;
+    }
+    function joinInviteOk(code) {
+      let me = getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+      return signedIn() && resource.data.active == true && resource.data.expiresAt > request.time
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['active', 'usedBy', 'usedAt'])
+        && request.resource.data.active == false && request.resource.data.usedBy == request.auth.uid && request.resource.data.usedAt == request.time
+        && !exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && me.inviteCode == code && me.status == 'approved';
+    }
+
     function ownsHandle(h) {
       return isApproved() && myUser().handle == h && pageOf(h).owner == request.auth.uid && pageOf(h).active == true;
     }
@@ -51,7 +85,7 @@ service cloud.firestore {
       allow get: if signedIn() && (request.auth.uid == uid || isOperator());
       allow list: if isOperator();
       // 본인 신청: 반드시 '대기' 상태로만 생성 (스스로 승인·주소 배정 불가)
-      allow create: if isOperator() || (
+      allow create: if isOperator() || (signedIn() && request.auth.uid == uid && joinUserOk(uid)) || (
         signedIn() && request.auth.uid == uid
         && request.resource.data.keys().hasOnly(['email', 'name', 'requestedHandle', 'status', 'handle', 'createdAt', 'inviteCode'])
         && request.resource.data.status == 'pending' && request.resource.data.handle == null
@@ -74,7 +108,8 @@ service cloud.firestore {
     // ---------------- 초대 (비공개 · 코드를 아는 로그인 사용자만 단건 확인) ----------------
     match /invites/{code} {
       allow get: if signedIn();
-      allow list, create, update, delete: if isOperator();
+      allow list, create, delete: if isOperator();
+      allow update: if isOperator() || joinInviteOk(code);
     }
 
     // ---------------- 링크 페이지 (공개 데이터) ----------------
@@ -82,7 +117,8 @@ service cloud.firestore {
       allow get: if isPublic(resource.data) || (signedIn() && resource.data.owner == request.auth.uid) || isOperator();
       allow list: if isOperator() || isPublic(resource.data);
       // 생성·삭제·주인 변경·활성 상태는 운영자만
-      allow create, delete: if isOperator() && handleOk(handle);
+      allow create: if (isOperator() && handleOk(handle)) || joinPageOk(handle);
+      allow delete: if isOperator() && handleOk(handle);
       allow update: if isOperator() || (
         ownsHandle(handle) && resource.data.owner == request.auth.uid
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['published', 'profile', 'featured', 'links', 'style', 'media', 'updatedAt'])
@@ -106,6 +142,13 @@ service cloud.firestore {
         && imgOk(request.resource.data.cover, 450000)
         && imgOk(request.resource.data.bg, 320000)
         && request.resource.data.updatedAt == request.time);
+    }
+
+    // ---------------- 공개 변경 표시 (자동 반영 감시기가 5분마다 읽음, 시각만 담음) ----------------
+    match /meta/{id} {
+      allow get: if id == 'changes';
+      allow create, update: if id == 'changes' && (isOperator() || isApproved())
+        && request.resource.data.keys().hasOnly(['at']) && request.resource.data.at == request.time;
     }
 
     // 그 외 모든 경로 차단

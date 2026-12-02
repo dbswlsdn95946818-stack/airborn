@@ -62,6 +62,27 @@ def fetch_pages(pid):
     return pages
 
 
+def fetch_changes(pid):
+    """공개 문서 meta/changes.at — 마지막 공개 변경 시각 (자동 반영 감시기·운영자 화면이 비교)"""
+    url = f"https://firestore.googleapis.com/v1/projects/{pid}/databases/(default)/documents/meta/changes"
+    try:
+        with urllib.request.urlopen(url, timeout=20) as r:
+            return (json.load(r).get("fields", {}).get("at") or {}).get("timestampValue", "")
+    except Exception:
+        return ""
+
+
+def iso_ms(t):
+    import datetime
+    if not t:
+        return 0
+    m = re.match(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?Z$", t)
+    if not m:
+        return 0
+    base = datetime.datetime.strptime(m.group(1), "%Y-%m-%dT%H:%M:%S").replace(tzinfo=datetime.timezone.utc)
+    return int(base.timestamp() * 1000) + int((m.group(2) or "0")[:3].ljust(3, "0"))
+
+
 def fetch_media(pid, h):
     url = f"https://firestore.googleapis.com/v1/projects/{pid}/databases/(default)/documents/media/{h}"
     try:
@@ -129,9 +150,30 @@ def media_bytes(h, page, pid, site_url):
     return out
 
 
+PIL_FMT = {"webp": "WEBP", "jpg": "JPEG", "png": "PNG"}
+
+
+def decodes(mid, raw):
+    """파일 이름의 형식 그대로 실제 이미지로 열리는지 (이미지로 위장한 다른 데이터는 공개하지 않음)"""
+    try:
+        from PIL import Image
+    except ImportError:
+        return True
+    try:
+        im = Image.open(io.BytesIO(raw), formats=[PIL_FMT[ID_RE.match(mid).group(2)]])
+        im.verify()
+        return True
+    except Exception:
+        return False
+
+
 def write_media(page, blobs, d):
-    """내용 해시가 확인된 이미지만 /<handle>/m/<id> 로 저장"""
-    for kind, raw in blobs.items():
+    """내용 해시와 이미지 형식이 확인된 것만 /<handle>/m/<id> 로 저장"""
+    for kind, raw in list(blobs.items()):
+        if not decodes(page["media"][kind], raw):
+            STATS["invalid"] = STATS.get("invalid", 0) + 1
+            del blobs[kind]
+            continue
         os.makedirs(os.path.join(d, "m"), exist_ok=True)
         open(os.path.join(d, "m", page["media"][kind]), "wb").write(raw)
     return len(blobs)
@@ -173,15 +215,15 @@ def og_image(page, blobs, dest):
     return None
 
 
-def signature(pages):
-    """공개 페이지 전체 내용의 지문 — 같으면 다시 배포할 필요 없음"""
+def signature(pages, change_at=""):
+    """공개 페이지 전체 내용 + 사이트 코드 + 마지막 공개 변경 시각의 지문 — 같으면 다시 배포할 필요 없음"""
     pub = {h: p for h, p in pages.items() if p.get("published") and p.get("active") is not False}
     code = hashlib.sha256()
     for base, _, files in sorted(os.walk(SRC)):  # 사이트 코드가 바뀌면 데이터가 같아도 다시 배포
         for name in sorted(files):
             code.update(name.encode()); code.update(open(os.path.join(base, name), "rb").read())
     code.update(open(os.path.abspath(__file__), "rb").read())
-    return hashlib.sha256((code.hexdigest() + json.dumps(pub, sort_keys=True, ensure_ascii=False, default=str)).encode()).hexdigest()
+    return hashlib.sha256((code.hexdigest() + change_at + json.dumps(pub, sort_keys=True, ensure_ascii=False, default=str)).encode()).hexdigest()
 
 
 def set_output(k, v):
@@ -224,8 +266,9 @@ def main():
             print("ERROR: 페이지 목록을 가져오지 못해 배포하지 않습니다 (직전 배포 유지):", ex)
             set_output("changed", "false")
             sys.exit(1)
-    sig = signature(pages)
-    if os.environ.get("GITHUB_EVENT_NAME") == "schedule" and "--force" not in sys.argv and site_url.startswith("http"):
+    change_at = os.environ.get("AB_CHANGE_AT") if "AB_CHANGE_AT" in os.environ else (fetch_changes(pid) if pid and "--fixture" not in sys.argv else "")
+    sig = signature(pages, change_at)
+    if "--force" not in sys.argv and site_url.startswith("http"):  # 어떤 경로로 실행돼도 바뀐 게 없으면 배포하지 않음
         live = http_get(f"{site_url}build.json?t={int(__import__('time').time())}")
         try:
             prev = json.loads(live) if live else {}
@@ -250,7 +293,19 @@ def main():
         page["_og"] = og_image(page, blobs, os.path.join(d, "og.jpg"))
         open(os.path.join(d, "index.html"), "w", encoding="utf-8").write(shell(index_html, h, page, site_url))
         n += 1
-    json.dump({"sig": sig, "pages": n, "missing": STATS["missing"]}, open(os.path.join(OUT, "build.json"), "w"))
+    import datetime
+    oversize = sorted(h for h, p in pages.items() if p.get("published") and p.get("active") is not False
+                      and len(json.dumps({k: v for k, v in p.items() if not k.startswith("_")}, ensure_ascii=False, default=str)) > 40000)
+    json.dump({"sig": sig, "pages": n, "missing": STATS["missing"], "invalid": STATS.get("invalid", 0), "oversize": oversize,
+               "changeAt": change_at, "changeAtMs": iso_ms(change_at),
+               "builtAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+               "run": os.environ.get("GITHUB_RUN_ID", ""), "event": os.environ.get("GITHUB_EVENT_NAME", "")},
+              open(os.path.join(OUT, "build.json"), "w"))
+    keep = {m for p in pages.values() if p.get("published") and p.get("active") is not False for m in (p.get("media") or {}).values() if m}
+    if os.path.isdir(CACHE):  # 지금 공개되지 않은 이미지는 빌드 캐시에서도 지움
+        for name in os.listdir(CACHE):
+            if name not in keep:
+                os.remove(os.path.join(CACHE, name)); STATS["pruned"] = STATS.get("pruned", 0) + 1
     set_output("changed", "true")
     print(f"_site 생성 — 사용자 페이지 {n}개 · 이미지 출처 {STATS}")
 

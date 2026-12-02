@@ -8,7 +8,7 @@ const RESERVED = ["edit", "admin", "assets", "seed", "u", "api", "www", "airborn
 const HANDLE_RE = /^[a-z0-9](?:[a-z0-9-]{0,22}[a-z0-9])?$/;
 let S = null, user = null, tab = null, pages = {};
 const ACTIONS_URL = `https://github.com/${location.hostname.split(".")[0]}/${BASE.replace(/\//g, "")}/actions/workflows/pages.yml`;
-const SYNC_NOTE = "남은 이미지·공유 카드는 15분 내 자동 정리";
+const SYNC_NOTE = "남은 이미지·공유 카드는 자동 반영 때 정리";
 
 function el(tag, attrs, kids) {
   const e = document.createElement(tag);
@@ -29,14 +29,42 @@ async function mediaId(dataUrl) {
   const h = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(dataUrl));
   return Array.from(new Uint8Array(h).slice(0, 6), b => b.toString(16).padStart(2, "0")).join("") + "." + ext;
 }
+// ---- 백업 암호화: AES-256-GCM, 키는 운영자 암호에서 PBKDF2-SHA256 31만 회로 만듦 (암호는 저장하지 않음) ----
+let backupPass = "";
+const ITER = 310000;
+const toB64 = buf => { const u = new Uint8Array(buf); let s = ""; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); };
+const fromB64 = b => Uint8Array.from(atob(b), c => c.charCodeAt(0));
+async function backupKey(pass, salt, iter) {
+  const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(pass), "PBKDF2", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey({ name: "PBKDF2", hash: "SHA-256", salt, iterations: iter }, base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+}
+export async function encryptBackup(obj, pass) {
+  const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await backupKey(pass, salt, ITER), new TextEncoder().encode(JSON.stringify(obj)));
+  return { app: "airborn-backup", v: 1, cipher: "AES-256-GCM", kdf: "PBKDF2-SHA256", iter: ITER, salt: toB64(salt), iv: toB64(iv), exportedAt: obj.exportedAt, data: toB64(ct) };
+}
+export async function decryptBackup(file, pass) {
+  try {
+    const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: fromB64(file.iv) }, await backupKey(pass, fromB64(file.salt), file.iter), fromB64(file.data));
+    return JSON.parse(new TextDecoder().decode(pt));
+  } catch (e) { throw new Error("백업 암호가 틀렸거나 파일이 손상됐습니다"); }
+}
+function ensurePass() {
+  if (backupPass) return backupPass;
+  const p = prompt("백업 암호를 정하세요 (8자 이상). 백업 파일은 이 암호로 잠깁니다. 잊으면 복구할 수 없습니다.");
+  if (!p || p.length < 8) throw new Error("백업 암호(8자 이상)가 필요합니다 — 백업·복구 탭에서 정할 수 있습니다");
+  if (prompt("확인을 위해 같은 암호를 한 번 더 입력하세요") !== p) throw new Error("두 암호가 다릅니다");
+  backupPass = p; return p;
+}
 function download(name, obj) {
   const a = el("a", { href: URL.createObjectURL(new Blob([JSON.stringify(obj)], { type: "application/json" })), download: name });
   document.body.append(a); a.click(); a.remove();
 }
 const stamp = () => new Date().toISOString().slice(0, 16).replace(/[-:T]/g, "");
 async function backupNow(label) {
+  const pass = ensurePass();
   const data = await S.exportAll();
-  download(`airborn-backup-${stamp()}${label ? "-" + label : ""}.json`, data);
+  download(`airborn-backup-${stamp()}${label ? "-" + label : ""}-locked.json`, await encryptBackup(data, pass));
   return data;
 }
 
@@ -58,10 +86,45 @@ async function render() {
   list.forEach(u => app.append(userCard(u)));
 }
 
+let usedLabel = uid => uid;
 const STATUS_KO = { pending: "대기", approved: "승인됨", suspended: "중지" };
 function when(ts) {
   const d = ts && (ts.toDate ? ts.toDate() : ts.seconds ? new Date(ts.seconds * 1000) : null);
   return d ? `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}` : "-";
+}
+async function syncCard() {
+  const box = el("section", { class: "ed-card", id: "ad-sync" }, [el("h2", { text: "자동 반영" }), el("p", { class: "ed-muted", text: "확인 중…" })]);
+  (async () => {
+    const [build, changes, runs] = await Promise.all([
+      fetch(BASE + "build.json?t=" + Date.now(), { cache: "no-store" }).then(r => r.ok ? r.json() : null).catch(() => null),
+      S.getChanges().catch(() => null),
+      fetch(`https://api.github.com/repos/${location.hostname.split(".")[0]}/${BASE.replace(/\//g, "")}/actions/runs?per_page=6`, { cache: "no-store" })
+        .then(r => r.ok ? r.json() : null).catch(() => null)]);
+    const fmt = ms => { if (!ms) return "-"; const d = new Date(ms); return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
+    const changeMs = changes && changes.at ? (changes.at.toMillis ? changes.at.toMillis() : 0) : 0;
+    const builtMs = build && build.builtAt ? Date.parse(build.builtAt) : 0;
+    const seenMs = build ? build.changeAtMs || 0 : 0;
+    const pendingMin = changeMs > seenMs + 1000 ? Math.max(0, Math.round((Date.now() - changeMs) / 60000)) : -1;
+    const rows = (runs && runs.workflow_runs || []).slice(0, 5).map(r => {
+      const ok = r.conclusion === "success", run = r.status !== "completed";
+      const ev = { push: "코드 변경", schedule: "예약", workflow_dispatch: "자동/수동 반영" }[r.event] || r.event;
+      return el("div", { class: "ad-run" }, [el("span", { class: "ad-st " + (run ? "ad-st-pending" : ok ? "ad-st-approved" : "ad-st-suspended"), text: run ? "진행 중" : ok ? "성공" : "실패" }),
+        el("span", { text: fmt(Date.parse(r.created_at)) }), el("span", { class: "ed-muted", text: ev }),
+        el("a", { href: r.html_url, target: "_blank", rel: "noopener", text: "기록 ↗" })]);
+    });
+    const failed = (runs && runs.workflow_runs || []).slice(0, 3).some(r => r.status === "completed" && r.conclusion && r.conclusion !== "success" && r.conclusion !== "skipped" && r.conclusion !== "cancelled");
+    box.innerHTML = "";
+    box.append(...[el("h2", { text: "자동 반영" }),
+      el("p", { class: pendingMin >= 30 || failed ? "ed-err" : "ed-muted" + (pendingMin < 0 ? " ed-ok" : ""), id: "ad-sync-state",
+        text: pendingMin < 0 ? `반영 완료 · 마지막 반영 ${fmt(builtMs)}` :
+          pendingMin >= 30 ? `미반영 변경 ${pendingMin}분째 — 자동 반영이 멈췄을 수 있습니다 (감시기·토큰 확인, 급하면 아래 지금 반영)` :
+          `미반영 변경 있음 (${pendingMin}분 전 변경) · 보통 5~10분 안에 자동 반영 · 마지막 반영 ${fmt(builtMs)}` }),
+      failed ? el("p", { class: "ed-err", text: "최근 빌드 실패가 있습니다. 직전 배포는 그대로 유지됩니다. 기록을 눌러 원인을 확인하세요." }) : null,
+      build && build.oversize && build.oversize.length ? el("p", { class: "ed-err", text: "데이터가 비정상적으로 큰 페이지: " + build.oversize.map(h => "@" + h).join(", ") + " — 확인 후 필요하면 이용 중지" }) : null,
+      build && build.invalid ? el("p", { class: "ed-err", text: `이미지로 열리지 않아 공개하지 않은 파일 ${build.invalid}개` }) : null,
+      rows.length ? el("div", { class: "ad-runs" }, rows) : el("p", { class: "ed-hint", text: "빌드 기록을 불러오지 못했습니다 (GitHub 조회 한도 또는 연결 문제)" })].filter(Boolean));
+  })();
+  return box;
 }
 function renderOverview(users) {
   const pub = users.filter(u => pages[u.handle] && pages[u.handle].published && pages[u.handle].active !== false).length;
@@ -84,8 +147,9 @@ function renderOverview(users) {
       copy]));
   }
   app.append(el("section", { class: "ed-card" }, [table]));
+  syncCard().then(c => app.insertBefore(c, app.children[2] || null));
   app.append(el("section", { class: "ed-card" }, [el("h2", { text: "지금 반영" }),
-    el("p", { class: "ed-muted", text: "페이지 내용(링크·글·공개 여부)은 저장 즉시 반영됩니다. 공개 주소에 남는 정적 파일(이미지·공유 미리보기 카드)은 15분마다 확인해 바뀐 게 있을 때만 다시 만듭니다. 이용 중지·비공개·삭제 직후 바로 지우려면 아래 페이지에서 Run workflow 를 누르세요 (GitHub 로그인 필요, 2~3분 소요)." }),
+    el("p", { class: "ed-muted", text: "페이지 내용(링크·글·공개 여부)은 저장 즉시 반영됩니다. 사진·공유 미리보기 카드는 변경을 감지하면 자동으로 다시 만듭니다(보통 5~10분). 자동 반영이 멈췄거나 바로 지워야 할 때만 아래에서 Run workflow 를 누르세요 (GitHub 로그인 필요, 1~2분)." }),
     el("a", { class: "ed-ghost ed-wide", href: ACTIONS_URL, target: "_blank", rel: "noopener", text: "GitHub Actions 열기 ↗" })]));
 }
 
@@ -137,7 +201,7 @@ async function renderInvites() {
   const out = el("div");
   app.append(el("section", { class: "ed-card" }, [
     el("h2", { text: "동료 초대" }),
-    el("p", { class: "ed-muted", text: "초대 링크로 로그인한 사람은 '초대' 표시와 함께 대기 목록에 올라옵니다. 승인은 운영자가 합니다." }),
+    el("p", { class: "ed-muted", text: "초대 링크는 1회용 사전 승인입니다. 받은 사람이 구글로 로그인해 주소를 정하면 운영자 승인 없이 바로 페이지가 만들어집니다. 먼저 연 사람이 쓰게 되니 한 사람에게만 보내고, 사용 후 아래 목록에서 누가 썼는지 확인하세요." }),
     el("div", { class: "ed-grid2" }, [el("label", { class: "ed-f" }, ["메모", note]), el("label", { class: "ed-f" }, ["유효 기간(일)", days])]),
     el("button", { type: "button", class: "ed-primary ed-wide", text: "초대 링크 만들기", on: { click: async () => {
       const code = await S.createInvite(note.value.trim(), Math.min(90, Math.max(1, Number(days.value) || 14)));
@@ -147,11 +211,13 @@ async function renderInvites() {
       setTimeout(render, 2500);
     } } }), out]));
   const list = await S.listInvites();
+  const emails = Object.fromEntries((await S.listUsers()).map(u => [u.id, u.email + (u.handle ? " · @" + u.handle : "")]));
+  usedLabel = uid => emails[uid] || "삭제된 계정";
   list.sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0)).forEach(i => {
     const expired = i.expiresAt && i.expiresAt.toMillis() < Date.now();
     app.append(el("section", { class: "ed-card" }, [el("div", { class: "ed-row" }, [
       el("h2", { text: i.note || i.id }),
-      el("span", { class: "ed-hint", text: !i.active ? "취소됨" : expired ? "만료" : "유효 · " + i.expiresAt.toDate().toLocaleDateString("ko-KR") + "까지" }),
+      el("span", { class: "ed-hint", text: i.usedBy ? "사용됨 · " + usedLabel(i.usedBy) : !i.active ? "취소됨" : expired ? "만료" : "유효 · " + i.expiresAt.toDate().toLocaleDateString("ko-KR") + "까지 · 1회용" }),
       i.active && !expired ? el("button", { type: "button", class: "ed-ghost ed-danger", text: "취소", on: { click: async () => { await S.revokeInvite(i.id); render(); } } }) : null
     ])]));
   });
@@ -164,7 +230,13 @@ function renderData(users) {
     const f = file.files[0]; file.value = "";
     if (!f) return;
     try {
-      const data = JSON.parse(await f.text());
+      let data = JSON.parse(await f.text());
+      if (data && data.app === "airborn-backup") {
+        let pass = backupPass;
+        if (!pass) pass = prompt("이 백업 파일의 암호를 입력하세요") || "";
+        data = await decryptBackup(data, pass);
+        backupPass = backupPass || pass;
+      }
       const n = ["users", "pages", "media", "invites"].reduce((a, c) => a + (data[c] || []).length, 0);
       if (!confirm(`${f.name} (${data.exportedAt || "?"}) 에서 문서 ${n}개를 복구합니다. 같은 ID의 현재 데이터는 덮어씁니다. 복구 직전 현재 상태를 백업 파일로 먼저 내려받습니다. 진행할까요?`)) return;
       await backupNow("before-restore");
@@ -174,8 +246,9 @@ function renderData(users) {
   });
   const legacy = Object.values(pages).filter(p => (p.profile && p.profile.avatar) || (p.featured && p.featured.image) || typeof (p.style || {}).bg !== "string");
   app.append(
+    passCard(),
     el("section", { class: "ed-card" }, [el("h2", { text: "백업" }),
-      el("p", { class: "ed-muted", text: `사용자 ${users.length}명 · 페이지 ${Object.keys(pages).length}개 · 이미지·초대 포함 전체를 JSON 파일 하나로 내려받습니다. 내 PC에 보관하세요.` }),
+      el("p", { class: "ed-muted", text: `사용자 ${users.length}명 · 페이지 ${Object.keys(pages).length}개 · 이메일·사진·초대 코드를 포함한 전체를 백업 암호로 잠근 파일 하나로 내려받습니다. 계정 삭제·복구·변환 직전에도 자동으로 같은 방식으로 받습니다.` }),
       el("button", { type: "button", class: "ed-primary ed-wide", text: "지금 백업 내려받기", on: { click: async () => { try { await backupNow(); msg.textContent = "백업 파일 저장됨"; msg.className = "ed-muted ed-ok"; } catch (e) { msg.textContent = "실패: " + errText(e); msg.className = "ed-err"; } } } })]),
     el("section", { class: "ed-card" }, [el("h2", { text: "복구" }),
       el("p", { class: "ed-muted", text: "백업 파일을 고르면 그 시점의 데이터로 되돌립니다. 백업 이후에 새로 생긴 문서는 지우지 않습니다." }),
@@ -194,6 +267,20 @@ function renderData(users) {
         } catch (e) { msg.textContent = "변환 실패: " + errText(e); msg.className = "ed-err"; }
       } } }) : null]),
     importCard(), msg);
+}
+
+function passCard() {
+  const a = el("input", { type: "password", autocomplete: "new-password", placeholder: "8자 이상", "aria-label": "백업 암호" });
+  const b = el("input", { type: "password", autocomplete: "new-password", placeholder: "한 번 더", "aria-label": "백업 암호 확인" });
+  const m = el("p", { class: backupPass ? "ed-muted ed-ok" : "ed-muted", text: backupPass ? "이번 접속 동안 백업 암호 사용 중" : "아직 정하지 않음 (백업할 때 물어봅니다)" });
+  return el("section", { class: "ed-card", id: "ad-pass" }, [el("h2", { text: "백업 암호" }),
+    el("p", { class: "ed-muted", text: "백업 파일 안의 이메일·사진·초대 코드를 이 암호로 잠급니다 (AES-256). 암호는 어디에도 저장되지 않습니다. 잊으면 그 백업은 복구할 수 없으니 따로 적어 두세요." }),
+    el("div", { class: "ed-grid2" }, [el("label", { class: "ed-f" }, ["백업 암호", a]), el("label", { class: "ed-f" }, ["확인", b])]),
+    el("button", { type: "button", class: "ed-ghost ed-wide", text: "이 암호로 설정", on: { click: () => {
+      if (a.value.length < 8) { m.textContent = "8자 이상으로 정하세요"; m.className = "ed-err"; return; }
+      if (a.value !== b.value) { m.textContent = "두 암호가 다릅니다"; m.className = "ed-err"; return; }
+      backupPass = a.value; a.value = b.value = ""; m.textContent = "설정됨 · 이번 접속 동안 사용"; m.className = "ed-muted ed-ok";
+    } } }), m]);
 }
 
 function importCard() {

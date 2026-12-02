@@ -28,6 +28,9 @@ export async function signIn() {
 export const signOut = () => A.signOut(auth);
 
 const snap = s => (s.exists() ? { id: s.id, ...s.data() } : null);
+/** 공개 화면에 영향이 있는 변경 시각 → 자동 반영 감시기가 이 값을 보고 빌드를 부름 */
+const bump = b => b.set(d("meta", "changes"), { at: F.serverTimestamp() });
+export const getChanges = async () => snap(await F.getDoc(d("meta", "changes")));
 
 // ---------- 사용자 ----------
 export const getUser = async uid => snap(await F.getDoc(d("users", uid)));
@@ -37,12 +40,21 @@ export function requestAccess(uid, email, name, requestedHandle, inviteCode) {
   if (inviteCode) data.inviteCode = inviteCode;
   return F.setDoc(d("users", uid), data);
 }
+/** 유효한 초대 = 사전 승인: 계정 승인 + 빈 페이지 생성 + 초대 사용 처리를 한 번에 (규칙이 서로를 확인) */
+export function joinWithInvite(uid, email, name, handle, inviteCode) {
+  const b = F.writeBatch(db);
+  b.set(d("users", uid), { email, name, requestedHandle: handle, status: "approved", handle, inviteCode, createdAt: F.serverTimestamp() });
+  b.set(d("pages", handle), newPageDoc(uid, name));
+  b.update(d("invites", inviteCode), { active: false, usedBy: uid, usedAt: F.serverTimestamp() });
+  return b.commit();
+}
 export const getPage = async h => snap(await F.getDoc(d("pages", h)));
 export const getMedia = async h => snap(await F.getDoc(d("media", h)));
 
 /** 페이지 저장: 내용·스타일(pages) + 바뀐 이미지(media) 를 한 번에 */
-export function savePage(h, p, media) {
+export function savePage(h, p, media, wasPublished) {
   const b = F.writeBatch(db);
+  if (p.published || wasPublished) bump(b);
   b.update(d("pages", h), {
     published: p.published, profile: p.profile, featured: p.featured, links: p.links, style: p.style, media: p.media,
     updatedAt: F.serverTimestamp()
@@ -70,18 +82,23 @@ export async function approve(uid, handle, name, pageData, mediaData) {
   b.set(d("pages", handle), { ...newPageDoc(uid, name), ...(pageData || {}), owner: uid, active: true });
   if (mediaData) b.set(d("media", handle), { ...mediaData, updatedAt: F.serverTimestamp() });
   b.set(d("users", uid), { status: "approved", handle }, { merge: true });
+  if (pageData && pageData.published) bump(b);
   return b.commit();
 }
 export async function setStatus(uid, handle, status) {
   const b = F.writeBatch(db);
   b.set(d("users", uid), { status }, { merge: true });
-  if (handle) b.update(d("pages", handle), { active: status === "approved" });
+  if (handle) { b.update(d("pages", handle), { active: status === "approved" }); bump(b); }
   return b.commit();
 }
-export const setPublished = (h, v) => F.updateDoc(d("pages", h), { published: !!v });
+export function setPublished(h, v) {
+  const b = F.writeBatch(db);
+  b.update(d("pages", h), { published: !!v }); bump(b);
+  return b.commit();
+}
 export async function removeUser(uid, handle) {
   const b = F.writeBatch(db);
-  if (handle) { b.delete(d("pages", handle)); b.delete(d("media", handle)); }
+  if (handle) { b.delete(d("pages", handle)); b.delete(d("media", handle)); bump(b); }
   b.delete(d("users", uid));
   return b.commit();
 }
@@ -118,6 +135,7 @@ export async function restoreAll(data) {
   for (let i = 0; i < ops.length; i += 400) {
     const b = F.writeBatch(db);
     ops.slice(i, i + 400).forEach(([c, id, v]) => b.set(d(c, id), v));
+    if (i + 400 >= ops.length) bump(b);
     await b.commit();
   }
   return ops.length;
@@ -127,5 +145,6 @@ export async function migrateToV2(h, ids, images, style) {
   const b = F.writeBatch(db);
   b.set(d("media", h), { ...images, updatedAt: F.serverTimestamp() });
   b.update(d("pages", h), { "profile.avatar": F.deleteField(), "featured.image": F.deleteField(), media: ids, style, updatedAt: F.serverTimestamp() });
+  bump(b);
   return b.commit();
 }

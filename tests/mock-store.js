@@ -16,11 +16,22 @@ export async function requestAccess(uid, email, name, requestedHandle, inviteCod
   log("requestAccess", [uid, email, name, requestedHandle, inviteCode || ""]);
   const s = load(); s.users[uid] = { email, name, requestedHandle, status: "pending", handle: null, createdAt: Date.now(), ...(inviteCode ? { inviteCode } : {}) }; save(s);
 }
+export async function getChanges() { const c = load().changes; return c ? { id: "changes", at: ts(c) } : null; }
+const bumpM = s => { s.changes = Date.now(); };
+export async function joinWithInvite(uid, email, name, handle, inviteCode) {
+  log("joinWithInvite", [uid, email, name, handle, inviteCode]);
+  const s = load(); const inv = (s.invites || {})[inviteCode];
+  if (!inv || !inv.active || inv.expiresAt < Date.now() || s.users[uid] || s.pages[handle]) throw denied();
+  s.users[uid] = { email, name, requestedHandle: handle, status: "approved", handle, inviteCode, createdAt: Date.now() };
+  s.pages[handle] = { owner: uid, published: false, active: true, profile: { name: name || "", bio: "" }, featured: { enabled: true, title: "", subtitle: "", url: "" }, links: [],
+    style: { bg: "#060807", bg2: "#060807", text: "#d6dedb", accent: "#3fe0a8", button: "glass", shape: "rounded", glow: true, overlay: 60 }, media: { avatar: "", cover: "", bg: "" } };
+  inv.active = false; inv.usedBy = uid; inv.usedAt = Date.now(); save(s);
+}
 export async function getPage(h) { const p = load().pages[h]; return p ? { id: h, ...p } : null; }
 export async function getMedia(h) { const m = (load().media || {})[h]; return m ? { id: h, ...m } : null; }
-export async function savePage(h, p, media) {
-  log("savePage", [h, Object.keys(p), p, media ? Object.keys(media) : null, media]);
-  const s = load();
+export async function savePage(h, p, media, wasPublished) {
+  log("savePage", [h, Object.keys(p), p, media ? Object.keys(media) : null, media, !!wasPublished]);
+  const s = load(); if (p.published || wasPublished) bumpM(s);
   s.pages[h] = { ...s.pages[h], published: p.published, profile: p.profile, featured: p.featured, links: p.links, style: p.style, media: p.media };
   if (media) s.media[h] = { avatar: media.avatar || "", cover: media.cover || "", bg: media.bg || "" };
   save(s);
@@ -39,9 +50,9 @@ export async function approve(uid, handle, name, pageData, mediaData) {
   s.users[uid] = { ...(s.users[uid] || {}), status: "approved", handle };
   save(s);
 }
-export async function setStatus(uid, handle, status) { op(); log("setStatus", [uid, handle, status]); const s = load(); s.users[uid].status = status; if (handle && s.pages[handle]) s.pages[handle].active = status === "approved"; save(s); }
-export async function setPublished(h, v) { op(); const s = load(); s.pages[h].published = !!v; save(s); }
-export async function removeUser(uid, h) { op(); log("removeUser", [uid, h]); const s = load(); delete s.users[uid]; if (h) { delete s.pages[h]; delete s.media[h]; } save(s); }
+export async function setStatus(uid, handle, status) { op(); log("setStatus", [uid, handle, status]); const s = load(); s.users[uid].status = status; if (handle && s.pages[handle]) { s.pages[handle].active = status === "approved"; bumpM(s); } save(s); }
+export async function setPublished(h, v) { op(); const s = load(); s.pages[h].published = !!v; bumpM(s); save(s); }
+export async function removeUser(uid, h) { op(); log("removeUser", [uid, h]); const s = load(); delete s.users[uid]; if (h) { delete s.pages[h]; delete s.media[h]; bumpM(s); } save(s); }
 export async function ensureOperatorUser(u) { const s = load(); s.users[u.uid] = s.users[u.uid] || { email: u.email, name: u.name, status: "pending", handle: null }; save(s); }
 export async function isOperator() { return load().operator; }
 export async function createInvite(note, days) { op(); const code = "inv" + Math.random().toString(36).slice(2, 10); const s = load(); s.invites[code] = { note, active: true, createdAt: Date.now(), expiresAt: Date.now() + days * 864e5 }; save(s); return code; }

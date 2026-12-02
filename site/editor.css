@@ -103,3 +103,15 @@ a.ed-ghost, a.ed-ghost:visited { color: var(--silver); text-decoration: none; }
   .ad-tr { grid-template-columns: 1fr auto; row-gap: 4px; }
   .ad-tr > span:nth-child(4), .ad-tr > span:nth-child(5) { font-size: 12px; opacity: .65; }
 }
+
+/* 첫 사용 안내 · 삭제 안내 */
+.ed-guide ol { margin: 6px 0 8px 18px; padding: 0; line-height: 1.8; }
+.ed-guide { border: 1px solid rgba(var(--em-rgb), .35); border-radius: 16px; padding: 16px 18px; background: rgba(var(--em-rgb), .05); }
+.ed-guide h2 { font-size: 14px; margin: 0 0 4px; }
+.ed-notice summary { cursor: pointer; font-size: 13px; opacity: .8; }
+.ed-notice p { font-size: 12.5px; opacity: .75; line-height: 1.6; }
+
+/* 자동 반영 상태 */
+.ad-runs { display: grid; gap: 4px; margin-top: 8px; }
+.ad-run { display: grid; grid-template-columns: auto auto 1fr auto; gap: 10px; align-items: center; font-size: 12.5px; }
+.ad-run a { color: var(--emerald); text-decoration: none; }

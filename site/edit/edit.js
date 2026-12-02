@@ -8,6 +8,7 @@ const HEX = /^#[0-9a-fA-F]{6}$/;
 const BASE = C.base || "/airborn/";
 const Q = new URLSearchParams(location.search);
 let S = null;
+let lastPublished = false;
 let user = null, me = null, handle = "", page = null, media = null, mediaDirty = false, saved = "", ready = false, view = "edit", opMode = false;
 
 function el(tag, attrs, kids) {
@@ -81,6 +82,7 @@ function changed() {
 function inAppBrowser(ua) {
   ua = ua || navigator.userAgent || "";
   if (/KAKAOTALK/i.test(ua)) return "kakao";
+  if (/ Line\//.test(ua)) return "line";
   if (/Instagram|FBAN|FBAV|FB_IAB|Line\/|NAVER\(inapp|DaumApps|everytimeApp|Whale\/.*inapp|; wv\)|TikTok|musical_ly|Bytedance/i.test(ua)) return "other";
   return "";
 }
@@ -101,7 +103,16 @@ function screenInApp(kind) {
 function screenLogin(err) {
   app.innerHTML = "";
   const inv = Q.get("invite"), iab = inAppBrowser();
-  if (iab) { app.append(screenInApp(iab)); return; }
+  if (iab) {
+    app.append(screenInApp(iab));
+    // 한 번만 자동으로 바깥 브라우저 열기 시도 (실패하면 화면의 버튼·주소 복사 사용)
+    let tried = false; try { tried = sessionStorage.getItem("ab-ext") === "1"; sessionStorage.setItem("ab-ext", "1"); } catch (e) {}
+    if (!tried) {
+      if (iab === "kakao") location.href = "kakaotalk://web/openExternal?url=" + encodeURIComponent(location.href);
+      else if (iab === "line" && !/openExternalBrowser=1/.test(location.search)) location.replace(location.href + (location.search ? "&" : "?") + "openExternalBrowser=1");
+    }
+    return;
+  }
   app.append(el("section", { class: "ed-card ed-narrow" }, [
     el("h2", { text: inv ? "AiRBorN 초대" : "AiRBorN 링크 페이지" }),
     el("p", { class: "ed-muted", text: "구글 계정으로 로그인하면 내 페이지를 만들고 휴대폰·PC에서 바로 수정할 수 있습니다." }),
@@ -124,16 +135,25 @@ async function screenRequest() {
   h.addEventListener("input", () => { h.value = h.value.toLowerCase(); url.textContent = location.origin + BASE + (h.value || "이름") + "/"; });
   h.dispatchEvent(new Event("input"));
   app.append(el("section", { class: "ed-card ed-narrow" }, [
-    el("h2", { text: "페이지 신청" }),
-    el("p", { class: "ed-muted", text: inviteCode ? "초대 링크로 신청합니다. 운영자가 확인 후 바로 승인합니다." : "운영자가 승인하면 페이지가 만들어집니다." }),
+    el("h2", { text: inviteCode ? "내 페이지 만들기" : "페이지 신청" }),
+    el("p", { class: "ed-muted", text: inviteCode ? "초대 링크가 확인됐습니다. 이름과 주소를 정하면 바로 내 페이지가 만들어집니다. (이 초대 링크는 한 번만 쓸 수 있습니다)" : "운영자가 승인하면 페이지가 만들어집니다." }),
     el("label", { class: "ed-f" }, ["표시 이름", name]),
     el("label", { class: "ed-f" }, ["원하는 주소 (영문 소문자·숫자·-)", h]), url,
-    el("button", { type: "button", class: "ed-primary ed-wide", text: "신청하기", on: { click: async () => {
+    el("button", { type: "button", class: "ed-primary ed-wide", text: inviteCode ? "페이지 만들기" : "신청하기", on: { click: async e => {
       if (!HANDLE_RE.test(h.value)) { msg.textContent = "주소는 영문 소문자·숫자·- 로 1~24자, 처음과 끝은 -가 아니어야 합니다"; return; }
       if (RESERVED.includes(h.value)) { msg.textContent = "이 주소는 시스템에서 쓰고 있어 고를 수 없습니다"; return; }
       if (!name.value.trim()) { msg.textContent = "표시 이름을 입력하세요"; return; }
-      try { await S.requestAccess(user.uid, user.email, name.value.trim(), h.value, inviteCode); boot(); }
-      catch (e) { msg.textContent = "신청 실패: " + (e.code || e.message); }
+      e.target.disabled = true;
+      try {
+        if (inviteCode) await S.joinWithInvite(user.uid, user.email, name.value.trim(), h.value, inviteCode);
+        else await S.requestAccess(user.uid, user.email, name.value.trim(), h.value);
+        boot();
+      } catch (x) {
+        e.target.disabled = false;
+        msg.textContent = inviteCode && /permission/.test(x.code || x.message)
+          ? "이 주소는 이미 쓰고 있습니다. 다른 주소로 해 보세요. (계속 안 되면 초대 링크가 이미 사용됐거나 만료된 것입니다)"
+          : "실패: " + (x.code || x.message);
+      }
     } } }),
     msg
   ]));
@@ -263,6 +283,11 @@ function renderEditor() {
         el("button", { type: "button", class: "ed-ghost", text: "주소 복사", on: { click: () => navigator.clipboard?.writeText(pageUrl).then(() => status("주소 복사됨", "ok")) } })]),
       el("p", { class: "ed-muted ed-url", text: pageUrl })
     ]),
+    !lastPublished && !page.links.length && !opMode ? el("section", { class: "ed-guide", id: "ed-guide" }, [
+      el("h2", { text: "처음이라면 3단계" }),
+      el("ol", {}, [el("li", { text: "프로필 사진·이름·소개를 채웁니다" }), el("li", { text: "+ 링크 추가로 SNS·음원 주소(https)를 넣습니다" }),
+        el("li", { text: "맨 위 '페이지 공개'를 켜고 아래 저장을 누릅니다" })]),
+      el("p", { class: "ed-hint", text: "오른쪽(휴대폰은 위 '미리보기' 탭)에 바로 보입니다. 색·버튼 모양은 아래 디자인에서 바꿉니다." })]) : null,
     el("section", { class: "ed-card" }, [
       el("h2", { text: "프로필" }),
       imagePicker("avatar", { w: 320, h: 320, square: true, maxBytes: 110000 }),
@@ -284,7 +309,10 @@ function renderEditor() {
         const last = app.querySelector(".ed-link:last-of-type input[type=text]"); last && last.focus();
       } } })
     ]),
-    designCard()
+    designCard(),
+    el("details", { class: "ed-card ed-notice" }, [el("summary", { text: "페이지 삭제·개인정보 안내" }),
+      el("p", { text: "비공개로 돌리면 글·링크는 즉시 숨겨지고, 사진과 공유 미리보기 카드는 몇 분 안에 공개 주소에서 지워집니다. 페이지·계정 삭제는 운영자에게 요청하세요." }),
+      el("p", { text: "삭제해도 지울 수 없는 곳: 이미 페이지를 본 사람의 브라우저 캐시, 카카오톡·검색엔진에 저장된 미리보기, 운영자가 보관한 암호화 백업 파일(복구용). 공개 저장소의 과거 기록에는 사용자 사진이 남지 않습니다." })])
   ]);
 
   frame = el("iframe", { class: "ed-frame", title: "미리보기", src: "../preview.html" });
@@ -322,8 +350,8 @@ async function doSave() {
   if (bad.length && !confirm(`https 가 아닌 주소 ${bad.length}개는 페이지에 표시되지 않습니다. 그래도 저장할까요?`)) return;
   $("btn-save").disabled = true; status("저장 중…");
   try {
-    await S.savePage(handle, page, mediaDirty ? media : null);
-    mediaDirty = false; saved = snapshot(); changed(); status(page.published ? "저장됨 · 공개 페이지에 바로 반영" : "저장됨 · 비공개 상태", "ok");
+    await S.savePage(handle, page, mediaDirty ? media : null, lastPublished);
+    lastPublished = page.published; mediaDirty = false; saved = snapshot(); changed(); status(page.published ? "저장됨 · 공개 페이지에 바로 반영" : "저장됨 · 비공개 상태", "ok");
   } catch (e) { $("btn-save").disabled = false; status("저장 실패: " + (e.code || e.message), "err"); }
 }
 
@@ -341,7 +369,7 @@ async function boot() {
     if (!p) { if (opMode) throw new Error("페이지 없음"); me.status = "pending"; return screenPending(); }
     let m = null; try { m = await S.getMedia(handle); } catch (e) {}
     const n = normalize(p, m);
-    page = n.page; media = n.media;
+    page = n.page; media = n.media; lastPublished = page.published;
     // v1 데이터(이미지가 페이지 안에 있던 형식)는 다음 저장 때 자동으로 media 로 분리
     mediaDirty = n.legacy;
     if (n.legacy) for (const k of ["avatar", "cover"]) page.media[k] = await mediaId(media[k]);
