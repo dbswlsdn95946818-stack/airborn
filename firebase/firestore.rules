@@ -1,0 +1,84 @@
+rules_version = '2';
+// AiRBorN Firestore 보안 규칙
+// - 운영자: 아래 이메일 목록(구글 계정, 이메일 인증된 것만)
+// - 일반 사용자: 승인된 경우에만, 자기 페이지의 "내용" 필드만 수정
+// - 브랜드(AiRBorN)·템플릿 구조는 데이터에 존재하지 않음 → 허용 목록 밖의 필드는 저장 자체가 거부됨
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function isOperator() {
+      return signedIn() && request.auth.token.email_verified == true
+        && request.auth.token.email in [__OPERATOR_EMAILS__];
+    }
+    function myUser() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
+    function isApproved() {
+      return signedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && myUser().status == 'approved';
+    }
+    function handleOk(h) { return h is string && h.matches('^[a-z0-9]([a-z0-9-]{0,22}[a-z0-9])?$'); }
+    function strOk(s, max) { return s is string && s.size() <= max; }
+    function urlOk(u) { return u is string && u.size() <= 500 && (u == '' || u.matches('^https://[^\\s"<>]+$')); }
+    // 이미지: 빈 값 / data:image/(webp|jpeg|png) / https 주소 (세부 형식은 화면에서 한 번 더 검사)
+    function imgOk(s, max) {
+      return s is string && s.size() <= max
+        && (s == '' || s.matches('^(data:image/(webp|jpeg|png);base64,|https://).*'));
+    }
+    function profileOk(p) {
+      return p is map && p.keys().hasOnly(['name', 'bio', 'avatar'])
+        && strOk(p.name, 40) && strOk(p.bio, 200) && imgOk(p.avatar, 120000);
+    }
+    function featuredOk(f) {
+      return f is map && f.keys().hasOnly(['enabled', 'title', 'subtitle', 'url', 'image'])
+        && f.enabled is bool && strOk(f.title, 60) && strOk(f.subtitle, 80) && urlOk(f.url) && imgOk(f.image, 450000);
+    }
+    function styleOk(s) {
+      return s is map && s.keys().hasOnly(['accent', 'glow'])
+        && s.accent in ['emerald', 'silver', 'ice', 'violet', 'rose', 'amber', 'mint', 'white'] && s.glow is bool;
+    }
+    function linksOk(l) { return l is list && l.size() <= 30; }
+
+    // ---------------- 사용자 계정 ----------------
+    match /users/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || isOperator());
+      allow list: if isOperator();
+      // 본인 신청: 반드시 '대기' 상태로만 생성 가능 (스스로 승인 불가)
+      allow create: if isOperator() || (
+        signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['email', 'name', 'requestedHandle', 'status', 'handle', 'createdAt'])
+        && request.resource.data.status == 'pending' && request.resource.data.handle == null
+        && request.resource.data.email == request.auth.token.email
+        && strOk(request.resource.data.name, 40) && handleOk(request.resource.data.requestedHandle)
+        && request.resource.data.createdAt == request.time);
+      // 본인은 대기 중일 때 이름·희망 주소만 수정. 상태·주소 배정은 운영자만
+      allow update: if isOperator() || (
+        signedIn() && request.auth.uid == uid && resource.data.status == 'pending'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'requestedHandle'])
+        && strOk(request.resource.data.name, 40) && handleOk(request.resource.data.requestedHandle));
+      allow delete: if isOperator();
+    }
+
+    // ---------------- 링크 페이지 ----------------
+    match /pages/{handle} {
+      // 공개+활성 페이지는 누구나 읽기 / 비공개는 주인과 운영자만
+      allow get: if (resource.data.published == true && resource.data.active == true)
+        || (signedIn() && resource.data.owner == request.auth.uid) || isOperator();
+      allow list: if isOperator() || (resource.data.published == true && resource.data.active == true);
+      // 페이지 생성·삭제·주인 변경·활성 상태는 운영자만
+      allow create, delete: if isOperator() && handleOk(handle);
+      allow update: if isOperator() || (
+        isApproved() && resource.data.owner == request.auth.uid && myUser().handle == handle
+        && resource.data.active == true
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['published', 'profile', 'featured', 'links', 'style', 'updatedAt'])
+        && request.resource.data.published is bool
+        && profileOk(request.resource.data.profile)
+        && featuredOk(request.resource.data.featured)
+        && linksOk(request.resource.data.links)
+        && styleOk(request.resource.data.style)
+        && request.resource.data.updatedAt == request.time);
+    }
+
+    // 그 외 모든 경로 차단
+    match /{document=**} { allow read, write: if false; }
+  }
+}

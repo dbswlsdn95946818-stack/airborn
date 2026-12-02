@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://www.gstatic.com https://apis.google.com; style-src 'self'; img-src 'self' https: data: blob:; connect-src 'self' https://*.googleapis.com https://www.gstatic.com; frame-src 'self' https://*.firebaseapp.com https://accounts.google.com https://apis.google.com; base-uri 'self'; form-action 'none'">
+  <meta name="robots" content="noindex">
+  <meta name="theme-color" content="#060807">
+  <title>AiRBorN · 운영자</title>
+  <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../styles.css">
+  <link rel="stylesheet" href="../editor.css">
+</head>
+<body class="editor-body">
+  <header class="ed-top">
+    <span class="ed-brand" data-brand="airborn">AiRBorN</span>
+    <span class="ed-title" id="ed-title">운영자 콘솔</span>
+    <span class="ed-status" id="status"></span>
+    <button type="button" class="ed-ghost" id="btn-out" hidden>로그아웃</button>
+  </header>
+  <main id="app" class="ed-app"><p class="ed-center">불러오는 중…</p></main>
+  <script src="../config.js"></script>
+  <script src="../render.js"></script>
+  <script type="module" src="admin.js"></script>
+</body>
+</html>
