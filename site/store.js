@@ -135,7 +135,7 @@ export async function restoreAll(data) {
   for (let i = 0; i < ops.length; i += 400) {
     const b = F.writeBatch(db);
     ops.slice(i, i + 400).forEach(([c, id, v]) => b.set(d(c, id), v));
-    if (i + 400 >= ops.length) bump(b);
+    bump(b);
     await b.commit();
   }
   return ops.length;

@@ -289,6 +289,12 @@ with sync_playwright() as p:
     st2 = pg2.evaluate("JSON.parse(localStorage.getItem('ab-mock'))")
     check("초대 없이 신청: 승인 대기 (스스로 승인 불가)", pg2.get_by_role("heading", name="승인 대기 중").count() == 1 and st2["users"]["u1"]["status"] == "pending" and "walkin" not in st2["pages"])
     ctx2.close()
+    ctx3, pg3, *_ = new_page(b, **MOBILE)
+    pg3.add_init_script("if(!sessionStorage.getItem('s')){localStorage.setItem('ab-mock', JSON.stringify({users:{},pages:{},media:{},invites:{used1:{note:'n',active:false,usedBy:'zz',createdAt:1,expiresAt:Date.now()+864e5}},auth:null,operator:false,calls:[]}));sessionStorage.setItem('s','1')}")
+    pg3.goto(BASE + "edit/?invite=used1", wait_until="networkidle"); pg3.wait_for_timeout(300)
+    pg3.get_by_role("button", name="Google로 로그인").click(); pg3.wait_for_timeout(400)
+    check("이미 쓴 초대 링크: 조용히 넘어가지 않고 안내 + 승인제 신청으로", pg3.locator("#ed-bad-invite").count() == 1 and pg3.get_by_role("button", name="신청하기").count() == 1)
+    ctx3.close()
     check("첫 사용 3단계 안내 표시", pg.locator("#ed-guide").count() == 1 and "페이지 공개" in pg.locator("#ed-guide").inner_text())
     check("승인 후 편집 화면 (@tester-1)", pg.locator("#ed-title").inner_text() == "@tester-1" and pg.locator(".ed-form").is_visible())
     card = lambda i: pg.locator(".ed-form > .ed-card").nth(i)
@@ -443,7 +449,7 @@ with sync_playwright() as p:
         pg.get_by_role("button", name="지금 백업 내려받기").click()
     bkpath = dl.value.path()
     raw = open(bkpath, encoding="utf-8").read(); bk = json.loads(raw)
-    check("백업: 암호로 잠긴 파일 (이메일·사진·초대 코드가 평문으로 없음)", bk["app"] == "airborn-backup" and bk["cipher"] == "AES-256-GCM" and bk["iter"] >= 300000
+    check("백업: 암호로 잠긴 파일 (이메일·사진·초대 코드가 평문으로 없음)", bk["app"] == "airborn-backup" and bk["cipher"] == "AES-256-GCM" and bk["iter"] >= 600000
           and "@example.com" not in raw and "data:image" not in raw and "inv" not in raw.replace("invites", "") and dl.value.suggested_filename.endswith("-locked.json"))
     plain = pg.evaluate("async f => { const m = await import('./admin.js'); return await m.decryptBackup(f, 'test-pass-1234'); }", bk)
     check("백업: 암호로 풀면 전체 데이터 (users·pages·media·invites)", plain["app"] == "airborn" and all(k in plain for k in ("users", "pages", "media", "invites")) and len(plain["users"]) == 2)

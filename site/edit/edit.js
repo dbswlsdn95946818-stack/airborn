@@ -128,6 +128,7 @@ async function screenRequest() {
   if (/^[a-z0-9]{6,24}$/.test(inv)) {
     try { const i = await S.getInvite(inv); if (i && i.active && (!i.expiresAt || i.expiresAt.toMillis() > Date.now())) inviteCode = inv; } catch (e) {}
   }
+  const badInvite = !!inv && !inviteCode;
   const name = el("input", { type: "text", maxlength: "40", value: user.name || "", autocomplete: "nickname" });
   const h = el("input", { type: "text", maxlength: "24", placeholder: "예: silvrki", autocapitalize: "none", spellcheck: "false" });
   const msg = el("p", { class: "ed-err" });
@@ -136,6 +137,7 @@ async function screenRequest() {
   h.dispatchEvent(new Event("input"));
   app.append(el("section", { class: "ed-card ed-narrow" }, [
     el("h2", { text: inviteCode ? "내 페이지 만들기" : "페이지 신청" }),
+    badInvite ? el("p", { class: "ed-err", id: "ed-bad-invite", text: "이 초대 링크는 이미 사용됐거나 만료됐습니다. 아래로 신청하면 운영자 승인 후 페이지가 만들어집니다. 새 초대 링크가 필요하면 운영자에게 요청하세요." }) : null,
     el("p", { class: "ed-muted", text: inviteCode ? "초대 링크가 확인됐습니다. 이름과 주소를 정하면 바로 내 페이지가 만들어집니다. (이 초대 링크는 한 번만 쓸 수 있습니다)" : "운영자가 승인하면 페이지가 만들어집니다." }),
     el("label", { class: "ed-f" }, ["표시 이름", name]),
     el("label", { class: "ed-f" }, ["원하는 주소 (영문 소문자·숫자·-)", h]), url,

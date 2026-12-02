@@ -15,7 +15,7 @@ site/ → _site/ 복사 후, 공개된 사용자마다 _site/<handle>/index.html
 
 사용: python tools/build_site.py [--fixture pages.json] [--force]   (fixture: 테스트용 오프라인 데이터)
 """
-import base64, hashlib, html, io, json, os, re, shutil, sys, urllib.request
+import base64, hashlib, html, io, json, os, re, shutil, sys, urllib.error, urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "site")
@@ -63,13 +63,16 @@ def fetch_pages(pid):
 
 
 def fetch_changes(pid):
-    """공개 문서 meta/changes.at — 마지막 공개 변경 시각 (자동 반영 감시기·운영자 화면이 비교)"""
+    """공개 문서 meta/changes.at — 마지막 공개 변경 시각 (자동 반영 감시기·운영자 화면이 비교).
+    문서가 없으면 "" , 그 밖의 오류는 예외 → 빌드 실패(직전 배포 유지, 감시기가 다시 시도)"""
     url = f"https://firestore.googleapis.com/v1/projects/{pid}/databases/(default)/documents/meta/changes"
     try:
         with urllib.request.urlopen(url, timeout=20) as r:
             return (json.load(r).get("fields", {}).get("at") or {}).get("timestampValue", "")
-    except Exception:
-        return ""
+    except urllib.error.HTTPError as ex:
+        if ex.code == 404:
+            return ""
+        raise
 
 
 def iso_ms(t):
@@ -257,6 +260,13 @@ def main():
     owner = os.environ.get("GITHUB_REPOSITORY_OWNER", "").lower()
     site_url = os.environ.get("AB_SITE_URL") or (f"https://{owner}.github.io{base}" if owner else base)
     pages = {}
+    # 변경 시각을 페이지보다 먼저 읽음: 그 사이에 생긴 변경은 더 새 시각을 남기므로 감시기가 한 번 더 빌드함
+    try:
+        change_at = os.environ.get("AB_CHANGE_AT") if "AB_CHANGE_AT" in os.environ else (fetch_changes(pid) if pid and "--fixture" not in sys.argv else "")
+    except Exception as ex:
+        print("ERROR: 변경 표시를 읽지 못해 배포하지 않습니다 (직전 배포 유지):", ex)
+        set_output("changed", "false")
+        sys.exit(1)
     if "--fixture" in sys.argv:
         pages = json.load(open(sys.argv[sys.argv.index("--fixture") + 1], encoding="utf-8"))
     elif pid:
@@ -266,7 +276,6 @@ def main():
             print("ERROR: 페이지 목록을 가져오지 못해 배포하지 않습니다 (직전 배포 유지):", ex)
             set_output("changed", "false")
             sys.exit(1)
-    change_at = os.environ.get("AB_CHANGE_AT") if "AB_CHANGE_AT" in os.environ else (fetch_changes(pid) if pid and "--fixture" not in sys.argv else "")
     sig = signature(pages, change_at)
     if "--force" not in sys.argv and site_url.startswith("http"):  # 어떤 경로로 실행돼도 바뀐 게 없으면 배포하지 않음
         live = http_get(f"{site_url}build.json?t={int(__import__('time').time())}")

@@ -29,9 +29,9 @@ async function mediaId(dataUrl) {
   const h = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(dataUrl));
   return Array.from(new Uint8Array(h).slice(0, 6), b => b.toString(16).padStart(2, "0")).join("") + "." + ext;
 }
-// ---- 백업 암호화: AES-256-GCM, 키는 운영자 암호에서 PBKDF2-SHA256 31만 회로 만듦 (암호는 저장하지 않음) ----
+// ---- 백업 암호화: AES-256-GCM, 키는 운영자 암호에서 PBKDF2-SHA256 60만 회로 만듦 (암호는 저장하지 않음) ----
 let backupPass = "";
-const ITER = 310000;
+const ITER = 600000;  // OWASP 2023 권장 (PBKDF2-SHA256)
 const toB64 = buf => { const u = new Uint8Array(buf); let s = ""; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); };
 const fromB64 = b => Uint8Array.from(atob(b), c => c.charCodeAt(0));
 async function backupKey(pass, salt, iter) {
@@ -44,6 +44,7 @@ export async function encryptBackup(obj, pass) {
   return { app: "airborn-backup", v: 1, cipher: "AES-256-GCM", kdf: "PBKDF2-SHA256", iter: ITER, salt: toB64(salt), iv: toB64(iv), exportedAt: obj.exportedAt, data: toB64(ct) };
 }
 export async function decryptBackup(file, pass) {
+  if (!(file.iter >= 100000 && file.iter <= 5000000)) throw new Error("백업 파일 형식이 올바르지 않습니다");
   try {
     const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: fromB64(file.iv) }, await backupKey(pass, fromB64(file.salt), file.iter), fromB64(file.data));
     return JSON.parse(new TextDecoder().decode(pt));
