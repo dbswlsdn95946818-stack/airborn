@@ -76,9 +76,31 @@ function changed() {
 }
 
 // ---------- 화면 ----------
+// 카카오톡·인스타그램 등 앱 안 브라우저에서는 구글이 로그인을 막음(403 disallowed_useragent) → 외부 브라우저로 안내
+function inAppBrowser(ua) {
+  ua = ua || navigator.userAgent || "";
+  if (/KAKAOTALK/i.test(ua)) return "kakao";
+  if (/Instagram|FBAN|FBAV|FB_IAB|Line\/|NAVER\(inapp|DaumApps|everytimeApp|Whale\/.*inapp|; wv\)|TikTok|musical_ly|Bytedance/i.test(ua)) return "other";
+  return "";
+}
+function screenInApp(kind) {
+  const url = location.href, android = /Android/i.test(navigator.userAgent), msg = el("p", { class: "ed-muted ed-ok" });
+  const open = () => {
+    if (kind === "kakao") location.href = "kakaotalk://web/openExternal?url=" + encodeURIComponent(url);
+    else if (android) location.href = "intent://" + url.replace(/^https?:\/\//, "") + "#Intent;scheme=https;package=com.android.chrome;end";
+  };
+  const copy = async () => { try { await navigator.clipboard.writeText(url); msg.textContent = "주소를 복사했습니다. Safari나 Chrome 주소창에 붙여넣으세요."; } catch (e) { prompt("이 주소를 복사해 Safari·Chrome에 붙여넣으세요", url); } };
+  return el("section", { class: "ed-card ed-narrow", id: "ed-inapp" }, [
+    el("h2", { text: "브라우저에서 열어 주세요" }),
+    el("p", { class: "ed-muted", text: "카카오톡·인스타그램 같은 앱 안의 화면에서는 구글이 로그인을 막습니다. Safari(아이폰)나 Chrome(안드로이드·PC)으로 열면 됩니다." }),
+    kind === "kakao" || android ? el("button", { type: "button", class: "ed-primary ed-wide", text: kind === "kakao" ? "기본 브라우저로 열기" : "Chrome으로 열기", on: { click: open } }) : null,
+    el("button", { type: "button", class: "ed-ghost ed-wide", text: "주소 복사", on: { click: copy } }),
+    el("p", { class: "ed-hint", text: "아이폰: 오른쪽 아래(또는 위) ··· 또는 공유 버튼 → 'Safari로 열기'" }), msg]);
+}
 function screenLogin(err) {
   app.innerHTML = "";
-  const inv = Q.get("invite");
+  const inv = Q.get("invite"), iab = inAppBrowser();
+  if (iab) { app.append(screenInApp(iab)); return; }
   app.append(el("section", { class: "ed-card ed-narrow" }, [
     el("h2", { text: inv ? "AiRBorN 초대" : "AiRBorN 링크 페이지" }),
     el("p", { class: "ed-muted", text: "구글 계정으로 로그인하면 내 페이지를 만들고 휴대폰·PC에서 바로 수정할 수 있습니다." }),

@@ -324,6 +324,15 @@ with sync_playwright() as p:
     check("v1 페이지 저장 시 이미지 자동 분리 (페이지엔 ID만)", bool(c3) and c3[-1]["args"][4]["avatar"] == S_AV and c3[-1]["args"][2]["media"]["avatar"] == mid(S_AV) and "data:image" not in json.dumps(c3[-1]["args"][2]))
     ctx.close()
 
+    # --- 앱 안 브라우저 (카카오톡 등) 로그인 안내 ---
+    for ua_name, ua, want in (("kakao-iphone", "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 KAKAOTALK 10.4.0", "기본 브라우저로 열기"),
+                              ("instagram-android", "Mozilla/5.0 (Linux; Android 14; SM-S911N; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/120.0 Mobile Safari/537.36 Instagram 300.0", "Chrome으로 열기")):
+        ctx, pg, *_ = new_page(b, user_agent=ua, viewport={"width": 390, "height": 800})
+        pg.add_init_script("localStorage.setItem('ab-mock', " + json.dumps(json.dumps({**st0, "auth": None})) + ")")
+        pg.goto(BASE + "edit/?invite=abc", wait_until="networkidle"); pg.wait_for_timeout(500)
+        check(f"앱 안 브라우저({ua_name}): 구글 로그인 대신 외부 브라우저 안내", pg.locator("#ed-inapp").count() == 1 and pg.get_by_role("button", name=want).count() == 1 and pg.get_by_role("button", name="Google로 로그인").count() == 0)
+        ctx.close()
+
     # ====================== O. 운영자 ======================
     G = "O"
     ctx, pg, *_ = new_page(b, **MOBILE)
