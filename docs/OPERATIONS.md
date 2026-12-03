@@ -209,3 +209,10 @@ Blaze(종량제)는 켜지 않았습니다. Spark 는 한도를 넘어도 요금
 - 카카오톡·인스타·틱톡 안에서 초대 링크를 열면 로그인 대신 'Open in Browser / Copy Link' 화면이 뜬다(Google 정책). 초대 코드는 주소에 있어 Safari·Chrome 으로 넘어가도 유지.
 - 승인 대기 화면은 운영자가 승인하면 자동으로 편집 화면으로 바뀐다.
 - 원인 조사·변경·실기기 확인표: `docs/GLOBAL_MOBILE.md`
+
+## 편집기: 임시 저장 · Publish · 버전 (2026-12-03)
+- 사용자는 아래 바의 **Publish** 한 번으로 공개. 'Save draft' 는 공개 없이 저장(본인·운영자만 볼 수 있음).
+- Publish 구역: View my page · Copy link · Discard changes(마지막 공개본으로) · Previous versions(최근 5개) · Hide page.
+- 템플릿 3종(Minimal = 기존 SILVER LAKE 기본 / Artist / Clean), 대표 콘텐츠 표시 방식(큰 이미지·작은 카드·버튼), 링크 ☆ 강조.
+- **배포 순서 주의**: 보안 규칙을 바꾸는 변경은 Firebase 콘솔에서 규칙을 **먼저** 게시하고 사이트를 배포한다 (규칙 v4 없이 새 편집기가 나가면 Publish·임시 저장이 모두 실패).
+- 측정 다시 하기: `python tests/measure.py <저장소> <결과.json>` (개선 전/후 비교는 `docs/UX_EFFICIENCY.md`)
