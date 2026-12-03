@@ -8,13 +8,14 @@ const ts = ms => ({ toMillis: () => ms, toDate: () => new Date(ms) });
 let cb = null;
 export const ready = true;
 export function onAuth(f) { cb = f; setTimeout(() => f(load().auth), 0); return () => {}; }
-export async function signIn() { const s = load(); s.auth = s.nextAuth || { uid: "u1", email: "user@example.com", name: "Tester" }; save(s); cb && cb(s.auth); }
+export async function signIn() { const s = load(); if (s.signInError) { const e = new Error(s.signInError); e.code = s.signInError; delete s.signInError; save(s); throw e; } s.auth = s.nextAuth || { uid: "u1", email: "user@example.com", name: "Tester" }; save(s); cb && cb(s.auth); }
 export async function signOut() { const s = load(); s.auth = null; save(s); cb && cb(null); }
+export function watchUser(uid, f) { let last = JSON.stringify(load().users[uid] || null); setTimeout(() => { const u = load().users[uid]; f(u ? { id: uid, ...u } : null); }, 0); const t = setInterval(() => { const u = load().users[uid]; const j = JSON.stringify(u || null); if (j !== last) { last = j; f(u ? { id: uid, ...u } : null); } }, 200); return () => clearInterval(t); }
 export async function getUser(uid) { const u = load().users[uid]; return u ? { id: uid, ...u } : null; }
 export async function getInvite(code) { const i = (load().invites || {})[code]; return i ? { id: code, ...i, expiresAt: ts(i.expiresAt) } : null; }
 export async function requestAccess(uid, email, name, requestedHandle, inviteCode) {
   log("requestAccess", [uid, email, name, requestedHandle, inviteCode || ""]);
-  const s = load(); s.users[uid] = { email, name, requestedHandle, status: "pending", handle: null, createdAt: Date.now(), ...(inviteCode ? { inviteCode } : {}) }; save(s);
+  const s = load(); if (s.failRequest) { delete s.failRequest; save(s); throw Object.assign(new Error("unavailable"), { code: "unavailable" }); } s.users[uid] = { email, name, requestedHandle, status: "pending", handle: null, createdAt: Date.now(), ...(inviteCode ? { inviteCode } : {}) }; save(s);
 }
 export async function getChanges() { const c = load().changes; return c ? { id: "changes", at: ts(c) } : null; }
 const bumpM = s => { s.changes = Date.now(); };

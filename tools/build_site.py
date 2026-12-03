@@ -229,6 +229,29 @@ def signature(pages, change_at=""):
     return hashlib.sha256((code.hexdigest() + change_at + json.dumps(pub, sort_keys=True, ensure_ascii=False, default=str)).encode()).hexdigest()
 
 
+def code_version():
+    """사이트 코드 지문 앞 10자 — HTML 이 부르는 js·css 주소에 ?v= 로 붙여 배포 직후 옛 캐시(최대 10분, 앱 안 브라우저는 더 김)와 섞이지 않게 함"""
+    h = hashlib.sha256()
+    for base, _, files in sorted(os.walk(SRC)):
+        for name in sorted(files):
+            h.update(name.encode()); h.update(open(os.path.join(base, name), "rb").read())
+    return h.hexdigest()[:10]
+
+
+def stamp_assets(root, v):
+    pat = re.compile(r'((?:src|href)="(?![a-z]+:|//)[^"?#]+\.(?:js|css))"')
+    n = 0
+    for base, _, files in os.walk(root):
+        for name in files:
+            if name.endswith(".html"):
+                fp = os.path.join(base, name)
+                src = open(fp, encoding="utf-8").read()
+                out = pat.sub(lambda m: m.group(1) + "?v=" + v + '"', src)
+                if out != src:
+                    open(fp, "w", encoding="utf-8").write(out); n += 1
+    return n
+
+
 def set_output(k, v):
     if os.environ.get("GITHUB_OUTPUT"):
         open(os.environ["GITHUB_OUTPUT"], "a").write(f"{k}={v}\n")
@@ -251,7 +274,7 @@ def shell(index_html, handle, page, site_url):
         f'<meta name="twitter:description" content="{e(desc)}">', f'<meta name="twitter:image" content="{e(img)}">'])
     out = re.sub(r"<!--HEAD:START-->.*?<!--HEAD:END-->", lambda m: "<!--HEAD:START-->\n  " + head + "\n  <!--HEAD:END-->", index_html, flags=re.S)
     out = out.replace('href="assets/', 'href="../assets/').replace('href="styles.css"', 'href="../styles.css"')
-    out = re.sub(r'src="(config|render|app)\.js"', r'src="../\1.js"', out)
+    out = re.sub(r'src="(config|i18n|render|app)\.js"', r'src="../\1.js"', out)
     return out.replace("<body>", f'<body data-handle="{e(handle)}" data-base="../">')
 
 
@@ -302,6 +325,7 @@ def main():
         page["_og"] = og_image(page, blobs, os.path.join(d, "og.jpg"))
         open(os.path.join(d, "index.html"), "w", encoding="utf-8").write(shell(index_html, h, page, site_url))
         n += 1
+    stamp_assets(OUT, code_version())
     import datetime
     oversize = sorted(h for h, p in pages.items() if p.get("published") and p.get("active") is not False
                       and len(json.dumps({k: v for k, v in p.items() if not k.startswith("_")}, ensure_ascii=False, default=str)) > 40000)

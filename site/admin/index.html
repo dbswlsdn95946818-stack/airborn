@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="ko">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -14,12 +14,14 @@
 <body class="editor-body">
   <header class="ed-top">
     <span class="ed-brand" data-brand="airborn">AiRBorN</span>
-    <span class="ed-title" id="ed-title">운영자 콘솔</span>
+    <span class="ed-title" id="ed-title" data-i18n>운영자 콘솔</span>
     <span class="ed-status" id="status"></span>
-    <button type="button" class="ed-ghost" id="btn-out" hidden>로그아웃</button>
+    <span id="ed-top-lang"></span>
+    <button type="button" class="ed-ghost" id="btn-out" hidden data-i18n>로그아웃</button>
   </header>
-  <main id="app" class="ed-app"><p class="ed-center">불러오는 중…</p></main>
+  <main id="app" class="ed-app"><p class="ed-center" data-i18n>불러오는 중…</p></main>
   <script src="../config.js"></script>
+  <script src="../i18n.js"></script>
   <script src="../render.js"></script>
   <script type="module" src="admin.js"></script>
 </body>

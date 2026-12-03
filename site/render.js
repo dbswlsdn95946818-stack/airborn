@@ -7,6 +7,7 @@
  */
 (function () {
   "use strict";
+  function tr(k) { return window.ABi18n ? window.ABi18n.t(k) : k; }  // 화면 문구만 번역 (사용자 글은 번역하지 않음)
 
   var BRAND = "AiRBorN";
   var HEX = /^#[0-9a-fA-F]{6}$/;
@@ -185,14 +186,14 @@
         a.dataset.id = clip(String(l.id || ""), 40);
         a.innerHTML = svg(ICONS[iconFor(href)], "ic");
         var lab = el("span", "label", clip(l.title, 60) || (href ? new URL(href).hostname : "Link"));
-        if (!href) lab.appendChild(el("small", null, "URL 필요"));
+        if (!href) lab.appendChild(el("small", null, tr("URL 필요")));
         a.appendChild(lab);
         a.insertAdjacentHTML("beforeend", '<svg class="arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>');
         list.appendChild(a);
       });
       sec.appendChild(list); main.appendChild(sec);
     } else if (opts.preview) {
-      main.appendChild(el("p", "empty-page", "링크를 추가하면 여기에 표시됩니다"));
+      main.appendChild(el("p", "empty-page", tr("링크를 추가하면 여기에 표시됩니다")));
     }
 
     main.appendChild(brandFooter());

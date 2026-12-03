@@ -115,3 +115,7 @@ a.ed-ghost, a.ed-ghost:visited { color: var(--silver); text-decoration: none; }
 .ad-runs { display: grid; gap: 4px; margin-top: 8px; }
 .ad-run { display: grid; grid-template-columns: auto auto 1fr auto; gap: 10px; align-items: center; font-size: 12.5px; }
 .ad-run a { color: var(--emerald); text-decoration: none; }
+.ed-lang { font-size: 12px; padding: 6px 10px; white-space: nowrap; }
+#ed-top-lang { flex: none; }
+.ed-url { word-break: break-all; }
+[hidden] { display: none !important; }

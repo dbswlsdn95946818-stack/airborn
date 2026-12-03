@@ -11,20 +11,15 @@ const db = F.getFirestore(app);
 const provider = new A.GoogleAuthProvider();
 provider.setCustomParameters({ prompt: "select_account" });
 const d = (...p) => F.doc(db, ...p);
+const tr = k => (window.ABi18n ? window.ABi18n.t(k) : k);
 
 export const ready = true;
 export function onAuth(cb) {
-  A.getRedirectResult(auth).catch(() => {});
   return A.onAuthStateChanged(auth, u => cb(u ? { uid: u.uid, email: u.email, name: u.displayName || "" } : null));
 }
-export async function signIn() {
-  try { await A.signInWithPopup(auth, provider); }
-  catch (e) {
-    if (["auth/popup-blocked", "auth/operation-not-supported-in-this-environment", "auth/cancelled-popup-request"].includes(e.code))
-      return A.signInWithRedirect(auth, provider);
-    throw e;
-  }
-}
+/** 팝업 로그인만 사용. (signInWithRedirect 는 authDomain 이 github.io 와 달라 Safari·제3자 저장소 차단 환경에서
+ *  로그인 후 다시 로그인 화면으로 돌아오는 반복을 만들 수 있어 쓰지 않음) — 실패 코드는 화면에서 안내 */
+export function signIn() { return A.signInWithPopup(auth, provider); }
 export const signOut = () => A.signOut(auth);
 
 const snap = s => (s.exists() ? { id: s.id, ...s.data() } : null);
@@ -34,6 +29,8 @@ export const getChanges = async () => snap(await F.getDoc(d("meta", "changes")))
 
 // ---------- 사용자 ----------
 export const getUser = async uid => snap(await F.getDoc(d("users", uid)));
+/** 승인 대기 화면: 내 계정 문서가 바뀌면(승인·중지) 바로 알림. 반환값 = 구독 해제 함수 */
+export const watchUser = (uid, cb) => F.onSnapshot(d("users", uid), s => cb(snap(s)), () => {});
 export const getInvite = async code => snap(await F.getDoc(d("invites", code)));
 export function requestAccess(uid, email, name, requestedHandle, inviteCode) {
   const data = { email, name, requestedHandle, status: "pending", handle: null, createdAt: F.serverTimestamp() };
@@ -129,7 +126,7 @@ export async function exportAll() {
   return out;
 }
 export async function restoreAll(data) {
-  if (!data || data.app !== "airborn") throw new Error("AiRBorN 백업 파일이 아닙니다");
+  if (!data || data.app !== "airborn") throw new Error(tr("AiRBorN 백업 파일이 아닙니다"));
   const ops = [];
   for (const c of COLS) for (const r of data[c] || []) ops.push([c, r.id, decTs(r.data)]);
   for (let i = 0; i < ops.length; i += 400) {

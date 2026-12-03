@@ -216,3 +216,7 @@ body.shape-square .card { border-radius: 6px; }
 .ab-foot-pill { align-items: center; gap: 6px; height: 30px; padding: 0 14px; border-radius: 999px;
   font: 400 10.5px/1 var(--font); letter-spacing: .2em; color: #b9c1bf !important; }
 .ab-foot-pill b { color: #e8eceb !important; font-weight: 600; letter-spacing: .3em; }
+/* 언어 전환 (안내 화면 전용, 브랜드와 분리된 작은 버튼) */
+.ab-langbar { margin-top: 14px; text-align: center; }
+.ab-lang { background: none; border: 1px solid rgba(214,222,219,.18); color: #8f9997; font: inherit; font-size: 11px; letter-spacing: .12em; padding: 6px 12px; border-radius: 999px; cursor: pointer; }
+.ab-lang:hover, .ab-lang:focus-visible { color: #d6dedb; border-color: rgba(214,222,219,.4); }

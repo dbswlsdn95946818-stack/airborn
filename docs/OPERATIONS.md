@@ -194,9 +194,18 @@ Blaze(종량제)는 켜지 않았습니다. Spark 는 한도를 넘어도 요금
 | AiRBorN 전체 장애 | 기존 SILVER LAKE 주소(`/silverlake/`)는 별도 저장소라 영향 없음 |
 
 ## 자동 검증
-- `python tests/verify.py`: 렌더링·편집기·운영자 화면·브랜드 잠금·빌드·규칙 정적 검사 121개
-- `node tests/watcher_test.js`: 자동 반영 감시기 분기 8개
+- `python tests/verify.py`: 렌더링·편집기·운영자 화면·브랜드 잠금·빌드·규칙 정적 검사 + 언어(L)·앱 안 브라우저·로그인·가입 상태(K) 199개
+- `node tests/i18n_check.js`: 번역 사전 누락·한글 잔존·자리표시자 검사
+- `node tests/watcher_test.js`: 자동 반영 감시기 분기 11개
 - `tests/live_rules.js`: 실서버 권한 검사 58개 (2026-12-03 규칙 v3 재검증) + 초대 가입·변경 표시 25개
 - `tests/live_security.js`: 정적 파일 잔존·악성 입력·이미지 교체 검사
   - 실행하려면 이메일 로그인을 잠깐 켜야 합니다. 검사가 끝나면 다시 끕니다.
   - 결과: `tests/live_rules_report.md`
+
+## 언어 · 앱 안 브라우저 (2026-12-03)
+
+- 기본 언어 영어, 머리글(편집기·운영자)·공개 안내 화면의 버튼으로 한국어 전환. 선택은 브라우저에 저장. 링크에 `?lang=ko` 를 붙여 보내면 한국어로 열림.
+- 동료에게 보낼 때 한국어 화면을 원하면: `…/edit/?invite=코드&lang=ko`
+- 카카오톡·인스타·틱톡 안에서 초대 링크를 열면 로그인 대신 'Open in Browser / Copy Link' 화면이 뜬다(Google 정책). 초대 코드는 주소에 있어 Safari·Chrome 으로 넘어가도 유지.
+- 승인 대기 화면은 운영자가 승인하면 자동으로 편집 화면으로 바뀐다.
+- 원인 조사·변경·실기기 확인표: `docs/GLOBAL_MOBILE.md`

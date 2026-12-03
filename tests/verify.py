@@ -108,8 +108,10 @@ def firestore_route(route):
     doc = {k: v for k, v in p.items() if not k.startswith("_")} if col == "pages" else MEDIA.get(h, {})
     route.fulfill(status=200, content_type="application/json", body=json.dumps({"name": f"projects/x/databases/(default)/documents/{col}/{h}", "fields": {k: enc(v) for k, v in doc.items()}}))
 
-def new_page(b, **opts):
+def new_page(b, lang="ko", **opts):
     ctx = b.new_context(**opts)
+    if lang:  # 기존 회귀 검사는 한국어 화면 기준 (영어 기본값은 L 묶음에서 따로 검사)
+        ctx.add_init_script(f"try {{ if (!localStorage.getItem('ab-lang')) localStorage.setItem('ab-lang', '{lang}'); }} catch (e) {{}}")
     pg = ctx.new_page()
     errs, reqs, dialogs = [], [], []
     pg.on("pageerror", lambda e: errs.append(str(e)))
@@ -117,7 +119,7 @@ def new_page(b, **opts):
     pg.on("request", lambda q: reqs.append(q.url))
     pg.on("dialog", lambda d: (dialogs.append(d.message), d.accept()))
     ctx.route("https://firestore.googleapis.com/**", firestore_route)
-    ctx.route("**/store.js", lambda route: route.fulfill(status=200, content_type="text/javascript", body=MOCK))
+    ctx.route(re.compile(r".*/store\.js(\?.*)?$"), lambda route: route.fulfill(status=200, content_type="text/javascript", body=MOCK))
     return ctx, pg, errs, reqs, dialogs
 
 def style_of(pg, sel):
@@ -374,8 +376,8 @@ with sync_playwright() as p:
     ctx.close()
 
     # --- 앱 안 브라우저 (카카오톡 등) 로그인 안내 ---
-    for ua_name, ua, want in (("kakao-iphone", "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 KAKAOTALK 10.4.0", "기본 브라우저로 열기"),
-                              ("instagram-android", "Mozilla/5.0 (Linux; Android 14; SM-S911N; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/120.0 Mobile Safari/537.36 Instagram 300.0", "Chrome으로 열기")):
+    for ua_name, ua, want in (("kakao-iphone", "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 KAKAOTALK 10.4.0", "브라우저로 열기"),
+                              ("instagram-android", "Mozilla/5.0 (Linux; Android 14; SM-S911N; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/120.0 Mobile Safari/537.36 Instagram 300.0", "브라우저로 열기")):
         ctx, pg, *_ = new_page(b, user_agent=ua, viewport={"width": 390, "height": 800})
         pg.add_init_script("localStorage.setItem('ab-mock', " + json.dumps(json.dumps({**st0, "auth": None})) + ")")
         pg.goto(BASE + "edit/?invite=abc", wait_until="networkidle"); pg.wait_for_timeout(500)
@@ -451,9 +453,9 @@ with sync_playwright() as p:
     raw = open(bkpath, encoding="utf-8").read(); bk = json.loads(raw)
     check("백업: 암호로 잠긴 파일 (이메일·사진·초대 코드가 평문으로 없음)", bk["app"] == "airborn-backup" and bk["cipher"] == "AES-256-GCM" and bk["iter"] >= 600000
           and "@example.com" not in raw and "data:image" not in raw and "inv" not in raw.replace("invites", "") and dl.value.suggested_filename.endswith("-locked.json"))
-    plain = pg.evaluate("async f => { const m = await import('./admin.js'); return await m.decryptBackup(f, 'test-pass-1234'); }", bk)
+    plain = pg.evaluate("async f => { const m = await import(document.querySelector('script[type=module]').src); return await m.decryptBackup(f, 'test-pass-1234'); }", bk)
     check("백업: 암호로 풀면 전체 데이터 (users·pages·media·invites)", plain["app"] == "airborn" and all(k in plain for k in ("users", "pages", "media", "invites")) and len(plain["users"]) == 2)
-    wrong = pg.evaluate("async f => { const m = await import('./admin.js'); try { await m.decryptBackup(f, 'wrong-pass-0000'); return 'opened'; } catch (e) { return e.message; } }", bk)
+    wrong = pg.evaluate("async f => { const m = await import(document.querySelector('script[type=module]').src); try { await m.decryptBackup(f, 'wrong-pass-0000'); return 'opened'; } catch (e) { return e.message; } }", bk)
     check("백업: 틀린 암호로는 열리지 않음", "틀렸" in wrong)
     with pg.expect_download() as dl2:
         pg.get_by_role("button", name="v2 로 변환").click()
@@ -479,6 +481,201 @@ with sync_playwright() as p:
     pg.screenshot(path=os.path.join(SHOTS, "admin-mobile.png"), full_page=True)
     pg.goto(BASE + "edit/?h=silvrki", wait_until="networkidle"); pg.wait_for_timeout(800)
     check("운영자: 대리 편집 모드", pg.locator("#ed-title").inner_text() == "@silvrki" and pg.locator(".ed-op").count() == 1)
+    ctx.close()
+
+    # ====================== L. 언어 (영어 기본 · 한국어 전환) ======================
+    G = "L"
+    HANGUL = re.compile(r"[가-힣]")
+    def seed_once(pg, state):  # 새로고침해도 다시 덮어쓰지 않음
+        pg.add_init_script("if (!sessionStorage.getItem('seeded')) { localStorage.setItem('ab-mock', " + json.dumps(json.dumps(state)) + "); sessionStorage.setItem('seeded', '1'); }")
+    ctx, pg, errs, *_ = new_page(b, lang=None, **MOBILE)
+    pg.goto(BASE, wait_until="networkidle"); pg.wait_for_timeout(400)
+    body = pg.locator("body").inner_text()
+    check("첫 방문 기본 언어 = 영어 (공개 첫 화면)", "Create your page · Sign in" in body and not HANGUL.search(body.replace("한국어", "")) and pg.evaluate("document.documentElement.lang") == "en", body[:80])
+    pg.get_by_role("button", name="한국어").click(); pg.wait_for_load_state("networkidle"); pg.wait_for_timeout(300)
+    check("언어 전환 → 한국어", "내 페이지 만들기 · 로그인" in pg.locator("body").inner_text())
+    pg.reload(wait_until="networkidle"); pg.wait_for_timeout(300)
+    check("선택한 언어가 저장됨 (새로고침 후에도 한국어)", "내 페이지 만들기 · 로그인" in pg.locator("body").inner_text() and pg.evaluate("localStorage.getItem('ab-lang')") == "ko")
+    pg.goto(BASE + "?lang=en", wait_until="networkidle"); pg.wait_for_timeout(300)
+    check("주소의 ?lang=en 으로도 전환·저장", "Create your page" in pg.locator("body").inner_text() and pg.evaluate("localStorage.getItem('ab-lang')") == "en")
+    errs_landing = list(errs)
+    pg.goto(BASE + "nobody-here/", wait_until="networkidle"); pg.wait_for_timeout(600)
+    t404 = pg.locator("body").inner_text().replace("한국어", "")
+    check("없는 주소 안내 영어 + 만들기 버튼", "Page not found" in t404 and "Create your page" in t404 and not HANGUL.search(t404), t404[:100])
+    pg.goto(BASE + "silvrki/", wait_until="networkidle"); pg.wait_for_timeout(600)
+    check("사용자 글은 번역하지 않음 (영어 화면에서도 원문 그대로)", seed["profile"]["bio"].split("\n")[0][:10] in pg.locator("body").inner_text() and pg.locator(".ab-lang").count() == 0)
+    check("공개 첫 화면 오류 없음 (영어)", not errs_landing, "; ".join(errs_landing[:2]))
+    ctx.close()
+
+    eng = {"users": {"u1": {"email": "user@example.com", "name": "Tester", "status": "approved", "handle": "tester-1", "requestedHandle": "tester-1"}},
+           "pages": {"tester-1": {"owner": "u1", "published": True, "active": True, "profile": {"name": "테스터 한글이름", "bio": "한국어 소개"}, "featured": {"enabled": True, "title": "", "subtitle": "", "url": ""},
+                     "links": [{"id": "a", "title": "내 링크", "url": "https://example.com", "enabled": True, "order": 1}], "style": V2, "media": {"avatar": "", "cover": "", "bg": ""}}},
+           "media": {}, "invites": {}, "auth": {"uid": "u1", "email": "user@example.com", "name": "Tester"}, "operator": False, "calls": []}
+    ctx, pg, errs, _, dialogs = new_page(b, lang=None, viewport={"width": 1280, "height": 900})
+    seed_once(pg, {**eng, "auth": None})
+    pg.goto(BASE + "edit/", wait_until="networkidle"); pg.wait_for_timeout(600)
+    lg = pg.locator("#app").inner_text()
+    check("로그인 화면 영어", "Continue with Google" in lg and not HANGUL.search(lg) and pg.title() == "AiRBorN · Edit my page", lg[:80])
+    pg.get_by_role("button", name="Continue with Google").click(); pg.wait_for_timeout(900)
+    form = pg.locator(".ed-form").inner_text()
+    vals = pg.evaluate("[...document.querySelectorAll('.ed-form input, .ed-form textarea')].map(i => i.value).join(' ')")
+    check("편집 화면 영어 (화면 문구에 한글 없음 — 사용자 글 제외)", "Publish page" in form and "Save · goes live instantly" in pg.locator("#btn-save").inner_text() and not HANGUL.search(form), ", ".join(sorted(set(HANGUL.findall(form))))[:40])
+    check("편집칸의 사용자 글은 그대로 (번역 안 함)", "테스터 한글이름" in vals and "내 링크" in vals)
+    pf = pg.frame_locator(".ed-frame").locator("body").inner_text()
+    check("미리보기의 사용자 글 그대로", "테스터 한글이름" in pf and "내 링크" in pf)
+    pg.locator(".ed-form input[type=text]").first.fill("Changed")
+    pg.get_by_role("button", name="한국어").click(); pg.wait_for_timeout(300)
+    check("저장 안 한 변경이 있으면 언어 전환 전 확인", any("discard unsaved" in d for d in dialogs))
+    pg.wait_for_load_state("networkidle"); pg.wait_for_timeout(800)
+    check("편집 화면 한국어 전환", "페이지 공개" in pg.locator(".ed-form").inner_text())
+    check("편집기 오류 없음", not errs, "; ".join(errs[:2]))
+    ctx.close()
+
+    ctx, pg, errs, *_ = new_page(b, lang=None, viewport={"width": 1280, "height": 900})
+    seed_once(pg, {"users": {"op": {"email": "op@example.com", "name": "Op", "status": "approved", "handle": None},
+                             "p1": {"email": "p@example.com", "name": "Pat", "status": "pending", "requestedHandle": "pat"}},
+                   "pages": {}, "media": {}, "invites": {}, "auth": {"uid": "op", "email": "op@example.com", "name": "Op"}, "operator": True, "calls": []})
+    pg.goto(BASE + "admin/", wait_until="networkidle"); pg.wait_for_timeout(900)
+    tabs = pg.locator(".ed-tabs, [role=tablist]").first.inner_text() if pg.locator("[role=tablist]").count() else pg.locator("#app").inner_text()
+    adm = pg.locator("#app").inner_text()
+    check("운영자 화면 영어 (탭·안내)", "Overview" in adm and "Pending 1" in adm and not HANGUL.search(adm), ", ".join(sorted(set(HANGUL.findall(adm))))[:40])
+    for tb in ("Overview", "Invites", "Backup"):
+        pg.get_by_role("button", name=tb, exact=True).first.click(); pg.wait_for_timeout(400)
+        tx = pg.locator("#app").inner_text()
+        check(f"운영자 '{tb}' 탭 한글 없음", not HANGUL.search(tx), ", ".join(sorted(set(HANGUL.findall(tx))))[:40])
+    check("운영자 화면 오류 없음 (영어)", not errs, "; ".join(errs[:2]))
+    ctx.close()
+
+    # ====================== K. 앱 안 브라우저 · 로그인 · 가입 상태 ======================
+    G = "K"
+    UAS = {"kakao-iphone": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 KAKAOTALK 10.8.5",
+           "kakao-android": "Mozilla/5.0 (Linux; Android 14; SM-S918N Build/UP1A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/124.0 Mobile Safari/537.36;KAKAOTALK 2410850",
+           "instagram-iphone": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Instagram 340.0.0.22.109",
+           "tiktok-iphone": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 musical_ly_35.1.0 BytedanceWebview/d8a21c6",
+           "tiktok-android": "Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/AP2A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/124.0 Mobile Safari/537.36 trill_350102 BytedanceWebview/d8a21c6",
+           "line-android": "Mozilla/5.0 (Linux; Android 14; SM-S918N; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/124.0 Mobile Safari/537.36 Line/14.10.0"}
+    for name, ua in UAS.items():
+        ctx, pg, errs, reqs, _ = new_page(b, lang=None, user_agent=ua, viewport={"width": 390, "height": 800}, is_mobile=True, has_touch=True)
+        ctx.route(re.compile(r".*/store\.js(\?.*)?$"), lambda route: None)  # Firebase 모듈이 응답하지 않는 상황(앱 안 멈춤) 재현
+        pg.goto(BASE + "edit/?invite=abc123", wait_until="commit"); pg.wait_for_timeout(1500)
+        t = pg.locator("#app").inner_text()
+        if name.startswith("kakao"):
+            check(f"{name}: 카카오톡 바깥 브라우저 열기 자동 1회 (초대 코드 포함 주소)", any(u.startswith("kakaotalk://web/openExternal?url=") and "invite%3Dabc123" in u for u in reqs) and pg.evaluate("sessionStorage.getItem('ab-ext')") == "1")
+        check(f"{name}: Firebase 없이도 바깥 브라우저 안내가 바로 뜸", pg.locator("#ed-inapp").count() == 1 and "Open in Browser" in t and "Copy Link" in t and "Continue with Google" not in t, t[:60])
+        check(f"{name}: 안내의 링크에 초대 코드 유지", "invite=abc123" in pg.locator("#ed-inapp .ed-url").inner_text() and "openExternalBrowser" not in pg.locator("#ed-inapp .ed-url").inner_text())
+        check(f"{name}: 머리글도 영어 + 로그아웃 버튼 숨김", pg.locator("#ed-title").inner_text() == "My page" and not pg.locator("#btn-out").is_visible())
+        check(f"{name}: 로그인 모듈(store.js)을 부르지 않음", not any(re.search(r"/store\.js", u) for u in reqs))
+        if name == "line-android":
+            check("LINE: 바깥 브라우저 열기 파라미터 + 초대 유지", "openExternalBrowser=1" in pg.url and "invite=abc123" in pg.url, pg.url)
+        ctx.close()
+    ctx, pg, errs, reqs, _ = new_page(b, user_agent=UAS["kakao-iphone"], viewport={"width": 390, "height": 800})
+    pg.goto(BASE + "edit/?invite=abc123", wait_until="commit"); pg.wait_for_timeout(1200)
+    check("카카오톡: 한국어 안내 (Safari·Chrome 안내)", "브라우저에서 열어 주세요" in pg.locator("#app").inner_text() and "링크 복사" in pg.locator("#app").inner_text())
+    ctx.close()
+    for name in ("kakao-iphone", "kakao-android", "instagram-iphone", "tiktok-android"):
+        ctx, pg, errs, reqs, _ = new_page(b, lang=None, user_agent=UAS[name], viewport={"width": 390, "height": 800}, is_mobile=True)
+        pg.goto(BASE + "silvrki/", wait_until="networkidle"); pg.wait_for_timeout(700)
+        check(f"{name}: 공개 페이지는 로그인 없이 바로 열림", "SILVER LAKE" in pg.locator("body").inner_text() and pg.locator("a.btn").count() >= 3 and not errs and not any("store.js" in u for u in reqs), "; ".join(errs[:1]))
+        pg.goto(BASE + "silvrki", wait_until="networkidle"); pg.wait_for_timeout(500)
+        check(f"{name}: 끝의 / 없이 열어도 같은 페이지", "SILVER LAKE" in pg.locator("body").inner_text())
+        ctx.close()
+
+    # 로그인 실패 → 안내 → 재시도
+    ctx, pg, errs, *_ = new_page(b, lang=None, **MOBILE)
+    seed_once(pg, {**eng, "auth": None, "signInError": "auth/popup-blocked"})
+    pg.goto(BASE + "edit/", wait_until="networkidle"); pg.wait_for_timeout(500)
+    pg.get_by_role("button", name="Continue with Google").click(); pg.wait_for_timeout(500)
+    check("로그인 팝업 차단: 이유와 다시 시도 안내 (리디렉트로 넘어가지 않음)", "sign-in window was blocked" in pg.locator("#ed-login-err").inner_text() and "/edit/" in pg.url)
+    pg.get_by_role("button", name="Continue with Google").click(); pg.wait_for_timeout(900)
+    check("다시 누르면 로그인 → 내 페이지", pg.locator("#ed-title").inner_text() == "@tester-1")
+    pg.get_by_role("button", name="Sign out").click(); pg.wait_for_timeout(500)
+    check("로그아웃 → 로그인 화면", pg.locator("#btn-login").count() == 1)
+    pg.get_by_role("button", name="Continue with Google").click(); pg.wait_for_timeout(900)
+    check("다시 로그인하면 내 페이지가 그대로 열림", pg.locator("#ed-title").inner_text() == "@tester-1" and "테스터 한글이름" in pg.evaluate("[...document.querySelectorAll('.ed-form input')].map(i => i.value).join(' ')"))
+    ctx.close()
+
+    # 초대 상태별 안내
+    now_ms = int(time.time() * 1000)
+    invs = {"usedcode1": {"active": False, "usedBy": "zz", "expiresAt": now_ms + 864e5}, "oldcode11": {"active": True, "expiresAt": now_ms - 1000},
+            "okcode111": {"active": True, "expiresAt": now_ms + 864e5}, "revoked11": {"active": False, "expiresAt": now_ms + 864e5}}
+    newbie = {"uid": "n1", "email": "new@example.com", "name": "Newbie"}
+    for code, want in (("usedcode1", "used"), ("oldcode11", "expired"), ("revoked11", "revoked"), ("nosuch999", "missing")):
+        ctx, pg, *_ = new_page(b, lang=None, **MOBILE)
+        seed_once(pg, {**eng, "users": {}, "pages": {}, "invites": invs, "auth": newbie})
+        pg.goto(BASE + f"edit/?invite={code}", wait_until="networkidle"); pg.wait_for_timeout(700)
+        bad = pg.locator("#ed-bad-invite")
+        msgs = {"used": "already been used", "revoked": "no longer active", "expired": "has expired", "missing": "couldn't find this invite"}
+        check(f"초대 {want}: 상태별 안내 + 일반 신청으로 이어짐", bad.count() == 1 and bad.get_attribute("data-state") == want and msgs[want] in bad.inner_text() and pg.get_by_role("button", name="Send request").count() == 1)
+        ctx.close()
+
+    # 유효 초대: 주소 충돌 실패 → 초대 그대로 → 다른 주소로 재시도 성공
+    ctx, pg, errs, *_ = new_page(b, lang=None, **MOBILE)
+    seed_once(pg, {**eng, "users": {}, "invites": invs, "auth": newbie})
+    pg.goto(BASE + "edit/?invite=okcode111", wait_until="networkidle"); pg.wait_for_timeout(700)
+    check("유효 초대: 바로 만들기 화면", pg.get_by_role("button", name="Create page").count() == 1 and pg.locator("#ed-bad-invite").count() == 0)
+    pg.locator("input").nth(1).fill("tester-1"); pg.get_by_role("button", name="Create page").click(); pg.wait_for_timeout(700)
+    sx = pg.evaluate("JSON.parse(localStorage.getItem('ab-mock'))")
+    check("가입 실패(주소 사용 중): 이유 안내 + 초대는 사용 처리되지 않음", "address is taken" in pg.locator("#ed-req-err").inner_text() and sx["invites"]["okcode111"]["active"] is True and "usedBy" not in sx["invites"]["okcode111"] and "n1" not in sx["users"])
+    check("실패 후 버튼 다시 사용 가능", pg.get_by_role("button", name="Create page").is_enabled())
+    pg.locator("input").nth(1).fill("newbie-page"); pg.get_by_role("button", name="Create page").click(); pg.wait_for_timeout(1200)
+    sx = pg.evaluate("JSON.parse(localStorage.getItem('ab-mock'))")
+    check("재시도 성공: 가입 완료 시점에만 초대 사용 처리", sx["invites"]["okcode111"].get("usedBy") == "n1" and sx["users"]["n1"]["status"] == "approved" and pg.locator("#ed-title").inner_text() == "@newbie-page")
+    ctx.close()
+
+    # 초대가 그 사이 다른 사람에게 쓰인 경우
+    ctx, pg, *_ = new_page(b, lang=None, **MOBILE)
+    seed_once(pg, {**eng, "users": {}, "invites": invs, "auth": newbie})
+    pg.goto(BASE + "edit/?invite=okcode111", wait_until="networkidle"); pg.wait_for_timeout(700)
+    pg.evaluate("() => { const s = JSON.parse(localStorage.getItem('ab-mock')); s.invites.okcode111.active = false; s.invites.okcode111.usedBy = 'other'; localStorage.setItem('ab-mock', JSON.stringify(s)); }")
+    pg.locator("input").nth(1).fill("fresh-one"); pg.get_by_role("button", name="Create page").click(); pg.wait_for_timeout(700)
+    check("가입 실패(초대가 방금 사용됨): 초대 문제로 안내", "just used or has expired" in pg.locator("#ed-req-err").inner_text())
+    ctx.close()
+
+    # 일반 신청 실패 → 재시도 / 대기 → 운영자 승인 자동 반영 / 이용 제한
+    ctx, pg, *_ = new_page(b, lang=None, **MOBILE)
+    seed_once(pg, {**eng, "users": {}, "pages": {}, "auth": newbie, "failRequest": True})
+    pg.goto(BASE + "edit/", wait_until="networkidle"); pg.wait_for_timeout(600)
+    pg.locator("input").nth(1).fill("waiter"); pg.get_by_role("button", name="Send request").click(); pg.wait_for_timeout(500)
+    check("신청 실패: 이유 + 다시 시도 가능", "Couldn't send your request" in pg.locator("#ed-req-err").inner_text() and pg.get_by_role("button", name="Send request").is_enabled())
+    pg.get_by_role("button", name="Send request").click(); pg.wait_for_timeout(800)
+    check("신청 성공 → 승인 대기 화면", pg.locator("#ed-pending").get_attribute("data-state") == "pending" and "Waiting for approval" in pg.locator("#app").inner_text() and "waiter" in pg.locator("#app").inner_text())
+    pg.evaluate("""() => { const s = JSON.parse(localStorage.getItem('ab-mock')); s.users.n1.status = 'approved'; s.users.n1.handle = 'waiter';
+      s.pages.waiter = { owner: 'n1', published: false, active: true, profile: { name: 'Newbie', bio: '' }, featured: { enabled: true, title: '', subtitle: '', url: '' }, links: [], style: {}, media: { avatar: '', cover: '', bg: '' } };
+      localStorage.setItem('ab-mock', JSON.stringify(s)); }""")
+    pg.wait_for_timeout(700)
+    check("운영자 승인 → 대기 화면에 승인 알림 자동 표시", pg.locator("#ed-approved").count() == 1)
+    pg.wait_for_timeout(1500)
+    check("승인 후 새로고침 없이 편집 화면으로", pg.locator("#ed-title").inner_text() == "@waiter" and pg.locator(".ed-form").count() == 1)
+    pg.evaluate("() => { const s = JSON.parse(localStorage.getItem('ab-mock')); s.users.n1.status = 'suspended'; localStorage.setItem('ab-mock', JSON.stringify(s)); }")
+    pg.reload(wait_until="networkidle"); pg.wait_for_timeout(800)
+    check("이용 제한 계정: 제한 안내 (편집 불가)", pg.locator("#ed-pending").get_attribute("data-state") == "suspended" and "restricted" in pg.locator("#app").inner_text() and pg.locator(".ed-form").count() == 0)
+    ctx.close()
+
+    # 승인됐는데 페이지 문서가 없는 경우: 안내만, 반복 읽기 없음 (검증 담당 지적 1)
+    ctx, pg, *_ = new_page(b, lang=None, **MOBILE)
+    seed_once(pg, {**eng, "users": {"n1": {"email": "new@example.com", "name": "N", "status": "approved", "handle": "ghost", "requestedHandle": "ghost"}}, "pages": {}, "auth": newbie})
+    pg.add_init_script("window.__gu = 0;")
+    pg.goto(BASE + "edit/", wait_until="networkidle"); pg.wait_for_timeout(3000)
+    st = pg.locator("#ed-pending").get_attribute("data-state") if pg.locator("#ed-pending").count() else None
+    loads = pg.evaluate("performance.getEntriesByType('navigation').length")
+    t1 = pg.locator("#app").inner_text(); pg.wait_for_timeout(1500)
+    check("승인+페이지 없음: '페이지 없음' 안내, 화면 반복 전환 없음", st == "nopage" and pg.locator("#app").inner_text() == t1 and pg.locator("#ed-approved").count() == 0)
+    ctx.close()
+    # 옛 HTML(i18n.js 없음)과 새 edit.js 가 섞여도 멈추지 않음 (검증 담당 지적 2)
+    ctx, pg, errs, *_ = new_page(b, lang=None, **MOBILE)
+    ctx.route(re.compile(r".*/i18n\.js(\?.*)?$"), lambda route: route.fulfill(status=404, body=""))
+    seed_once(pg, {**eng, "auth": None})
+    pg.goto(BASE + "edit/", wait_until="networkidle"); pg.wait_for_timeout(700)
+    check("i18n.js 를 못 받아도 편집기 동작 (한국어 원문으로 표시)", pg.locator("#btn-login").count() == 1 and "Google로 로그인" in pg.locator("#btn-login").inner_text())
+    ctx.close()
+
+    # 배포 버전 표시(옛 캐시와 섞임 방지)
+    eh = open(os.path.join(SITE, "edit", "index.html"), encoding="utf-8").read()
+    uh = open(os.path.join(SITE, "silvrki", "index.html"), encoding="utf-8").read()
+    check("배포 HTML의 js·css 주소에 버전(?v=) 표시", all(re.search(x + r"\?v=[0-9a-f]{10}", eh) for x in (r"edit\.js", r"i18n\.js", r"editor\.css")) and re.search(r"\.\./app\.js\?v=[0-9a-f]{10}", uh) is not None)
+    ctx, pg, errs, reqs, _ = new_page(b, lang=None, **MOBILE)
+    pg.goto(BASE + "edit/", wait_until="networkidle"); pg.wait_for_timeout(500)
+    check("편집기가 부르는 store.js 에도 같은 버전", any(re.search(r"/store\.js\?v=[0-9a-f]{10}$", u) for u in reqs))
     ctx.close()
     b.close()
 
