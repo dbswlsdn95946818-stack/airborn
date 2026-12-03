@@ -3,6 +3,7 @@ name: Build & deploy AiRBorN
 on:
   push:
     branches: [main]
+    paths: ["site/**", "tools/build_site.py", ".github/workflows/pages.yml"]   # 문서·검사 파일만 바뀌면 빌드하지 않음
   schedule:
     - cron: "7,22,37,52 * * * *"   # 15분마다 공개 목록 확인 (정각·15분 단위는 GitHub 혼잡으로 자주 밀려 피함) — 바뀐 게 있을 때만 다시 배포 (내용 자체는 실시간이라 영향 없음)
     - cron: "41 3 */10 * *"  # 예약 작업 유지 (공개 저장소는 60일간 활동이 없으면 예약 실행이 꺼짐)

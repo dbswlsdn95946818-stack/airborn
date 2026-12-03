@@ -257,7 +257,7 @@ def set_output(k, v):
         open(os.environ["GITHUB_OUTPUT"], "a").write(f"{k}={v}\n")
 
 
-def shell(index_html, handle, page, site_url):
+def shell(index_html, handle, page, site_url, pid=""):
     e = lambda s: html.escape(str(s or ""), quote=True)
     prof = page.get("profile") or {}
     name = (prof.get("name") or handle)[:40]
@@ -275,6 +275,10 @@ def shell(index_html, handle, page, site_url):
     out = re.sub(r"<!--HEAD:START-->.*?<!--HEAD:END-->", lambda m: "<!--HEAD:START-->\n  " + head + "\n  <!--HEAD:END-->", index_html, flags=re.S)
     out = out.replace('href="assets/', 'href="../assets/').replace('href="styles.css"', 'href="../styles.css"')
     out = re.sub(r'src="(config|i18n|render|app)\.js"', r'src="../\1.js"', out)
+    if pid:  # 페이지 데이터 요청을 스크립트보다 먼저 시작 (app.js 가 같은 요청을 그대로 이어받음 → 읽기 1회)
+        doc = f"https://firestore.googleapis.com/v1/projects/{pid}/databases/(default)/documents/pages/{handle}"
+        out = out.replace('<link rel="preconnect" href="https://firestore.googleapis.com" crossorigin>',
+                          f'<link rel="preload" href="{e(doc)}" as="fetch" crossorigin="anonymous">')
     return out.replace("<body>", f'<body data-handle="{e(handle)}" data-base="../">')
 
 
@@ -323,7 +327,7 @@ def main():
         blobs = media_bytes(h, page, pid, site_url)
         write_media(page, blobs, d)
         page["_og"] = og_image(page, blobs, os.path.join(d, "og.jpg"))
-        open(os.path.join(d, "index.html"), "w", encoding="utf-8").write(shell(index_html, h, page, site_url))
+        open(os.path.join(d, "index.html"), "w", encoding="utf-8").write(shell(index_html, h, page, site_url, pid))
         n += 1
     stamp_assets(OUT, code_version())
     import datetime

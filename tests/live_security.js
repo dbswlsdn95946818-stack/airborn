@@ -22,7 +22,7 @@ window.ABSEC = (() => {
   const get = async (t, path) => (await fetch(`${DOCS}/${path}`, { headers: H(t) })).status;
   const signUp = async email => (await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${K}`, {
     method: "POST", headers: H(), body: JSON.stringify({ email, password: crypto.randomUUID(), returnSecureToken: true }) })).json();
-  const store = () => import("/airborn/store.js");
+  const store = () => import([...performance.getEntriesByType("resource")].map(r => r.name).find(n => /\/store\.js/.test(n)) || "/airborn/store.js");
   const load = () => JSON.parse(localStorage.getItem("__abtest") || "null");
   const save = st => localStorage.setItem("__abtest", JSON.stringify(st));
   async function img(color, label) {

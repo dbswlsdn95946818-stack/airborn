@@ -1,0 +1,243 @@
+{
+ "repo": "eceb786",
+ "public": {
+  "silvrki@360": {
+   "linksTotal": 3,
+   "linksAboveFold": 2,
+   "featuredVisible": true,
+   "featuredFully": true,
+   "nameVisible": true,
+   "bioVisible": true,
+   "firstLinkTop": 491,
+   "heroHeight": 229,
+   "featuredHeight": 180,
+   "btnHeights": [
+    56
+   ],
+   "docHeight": 785,
+   "hScroll": false,
+   "imgsLazy": [
+    "auto",
+    "lazy"
+   ],
+   "firstLinkMs": 1425,
+   "fcpMs": 0,
+   "requests": 10,
+   "bytes": 66379,
+   "firestoreReads": 1,
+   "timeToFirstLinkSec": 1.62,
+   "timeToIdleSec": 3.37,
+   "tapsToLastLink": 2
+  },
+  "silvrki@390": {
+   "linksTotal": 3,
+   "linksAboveFold": 3,
+   "featuredVisible": true,
+   "featuredFully": true,
+   "nameVisible": true,
+   "bioVisible": true,
+   "firstLinkTop": 508,
+   "heroHeight": 229,
+   "featuredHeight": 197,
+   "btnHeights": [
+    56
+   ],
+   "docHeight": 844,
+   "hScroll": false,
+   "imgsLazy": [
+    "auto",
+    "lazy"
+   ],
+   "firstLinkMs": 1431,
+   "fcpMs": 0,
+   "requests": 10,
+   "bytes": 66042,
+   "firestoreReads": 1,
+   "timeToFirstLinkSec": 1.6,
+   "timeToIdleSec": 3.37,
+   "tapsToLastLink": 1
+  },
+  "silvrki@430": {
+   "linksTotal": 3,
+   "linksAboveFold": 3,
+   "featuredVisible": true,
+   "featuredFully": true,
+   "nameVisible": true,
+   "bioVisible": true,
+   "firstLinkTop": 530,
+   "heroHeight": 229,
+   "featuredHeight": 219,
+   "btnHeights": [
+    56
+   ],
+   "docHeight": 932,
+   "hScroll": false,
+   "imgsLazy": [
+    "auto",
+    "lazy"
+   ],
+   "firstLinkMs": 1421,
+   "fcpMs": 0,
+   "requests": 10,
+   "bytes": 66379,
+   "firestoreReads": 1,
+   "timeToFirstLinkSec": 1.62,
+   "timeToIdleSec": 3.36,
+   "tapsToLastLink": 1
+  },
+  "silvrki@pc": {
+   "linksTotal": 3,
+   "linksAboveFold": 3,
+   "featuredVisible": true,
+   "featuredFully": true,
+   "nameVisible": true,
+   "bioVisible": true,
+   "firstLinkTop": 592,
+   "heroHeight": 235,
+   "featuredHeight": 248,
+   "btnHeights": [
+    56
+   ],
+   "docHeight": 886,
+   "hScroll": false,
+   "imgsLazy": [
+    "auto",
+    "lazy"
+   ],
+   "firstLinkMs": 309,
+   "fcpMs": 0,
+   "requests": 10,
+   "bytes": 53293,
+   "firestoreReads": 1,
+   "timeToFirstLinkSec": 0.34,
+   "timeToIdleSec": 2.04,
+   "tapsToLastLink": 1
+  },
+  "artist8@360": {
+   "linksTotal": 8,
+   "linksAboveFold": 2,
+   "featuredVisible": true,
+   "featuredFully": true,
+   "nameVisible": true,
+   "bioVisible": true,
+   "firstLinkTop": 491,
+   "heroHeight": 229,
+   "featuredHeight": 180,
+   "btnHeights": [
+    56
+   ],
+   "docHeight": 1115,
+   "hScroll": false,
+   "imgsLazy": [
+    "auto",
+    "lazy"
+   ],
+   "firstLinkMs": 1391,
+   "fcpMs": 1636,
+   "requests": 10,
+   "bytes": 148350,
+   "firestoreReads": 1,
+   "timeToFirstLinkSec": 1.57,
+   "timeToIdleSec": 3.76,
+   "tapsToLastLink": 2
+  },
+  "artist8@390": {
+   "linksTotal": 8,
+   "linksAboveFold": 5,
+   "featuredVisible": true,
+   "featuredFully": true,
+   "nameVisible": true,
+   "bioVisible": true,
+   "firstLinkTop": 508,
+   "heroHeight": 229,
+   "featuredHeight": 197,
+   "btnHeights": [
+    56
+   ],
+   "docHeight": 1132,
+   "hScroll": false,
+   "imgsLazy": [
+    "auto",
+    "lazy"
+   ],
+   "firstLinkMs": 1418,
+   "fcpMs": 1676,
+   "requests": 10,
+   "bytes": 148687,
+   "firestoreReads": 1,
+   "timeToFirstLinkSec": 1.59,
+   "timeToIdleSec": 3.79,
+   "tapsToLastLink": 2
+  },
+  "artist8@430": {
+   "linksTotal": 8,
+   "linksAboveFold": 6,
+   "featuredVisible": true,
+   "featuredFully": true,
+   "nameVisible": true,
+   "bioVisible": true,
+   "firstLinkTop": 530,
+   "heroHeight": 229,
+   "featuredHeight": 219,
+   "btnHeights": [
+    56
+   ],
+   "docHeight": 1154,
+   "hScroll": false,
+   "imgsLazy": [
+    "auto",
+    "lazy"
+   ],
+   "firstLinkMs": 1406,
+   "fcpMs": 1680,
+   "requests": 10,
+   "bytes": 148350,
+   "firestoreReads": 1,
+   "timeToFirstLinkSec": 1.57,
+   "timeToIdleSec": 3.78,
+   "tapsToLastLink": 2
+  },
+  "artist8@pc": {
+   "linksTotal": 8,
+   "linksAboveFold": 3,
+   "featuredVisible": true,
+   "featuredFully": true,
+   "nameVisible": true,
+   "bioVisible": true,
+   "firstLinkTop": 592,
+   "heroHeight": 235,
+   "featuredHeight": 248,
+   "btnHeights": [
+    56
+   ],
+   "docHeight": 1216,
+   "hScroll": false,
+   "imgsLazy": [
+    "auto",
+    "lazy"
+   ],
+   "firstLinkMs": 334,
+   "fcpMs": 0,
+   "requests": 10,
+   "bytes": 137021,
+   "firestoreReads": 1,
+   "timeToFirstLinkSec": 0.38,
+   "timeToIdleSec": 2.07,
+   "tapsToLastLink": 2
+  }
+ },
+ "editor": {
+  "clicks": 7,
+  "inputs": 8,
+  "total": 15,
+  "published": true,
+  "editorScrollHeightMobile": 2496,
+  "scriptedSeconds": 4.5
+ },
+ "match": {
+  "sameStructureTextStyle": true,
+  "previewNodes": 22,
+  "publicNodes": 22,
+  "firstDiffs": []
+ }
+}

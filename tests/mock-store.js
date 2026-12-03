@@ -59,8 +59,30 @@ export async function isOperator() { return load().operator; }
 export async function createInvite(note, days) { op(); const code = "inv" + Math.random().toString(36).slice(2, 10); const s = load(); s.invites[code] = { note, active: true, createdAt: Date.now(), expiresAt: Date.now() + days * 864e5 }; save(s); return code; }
 export async function revokeInvite(code) { op(); const s = load(); s.invites[code].active = false; save(s); }
 export async function exportAll() { op(); const s = load(); log("exportAll", []); const m = o => Object.entries(o || {}).map(([id, data]) => ({ id, data }));
-  return { app: "airborn", version: 2, exportedAt: new Date().toISOString(), users: m(s.users), pages: m(s.pages), media: m(s.media), invites: m(s.invites) }; }
+  return { app: "airborn", version: 2, exportedAt: new Date().toISOString(), users: m(s.users), pages: m(s.pages), media: m(s.media), invites: m(s.invites), drafts: m(s.drafts), history: m(s.history) }; }
 export async function restoreAll(data) { op(); if (!data || data.app !== "airborn") throw new Error("AiRBorN 백업 파일이 아닙니다"); const s = load(); let n = 0;
-  for (const c of ["users", "pages", "media", "invites"]) for (const r of data[c] || []) { s[c][r.id] = r.data; n++; } save(s); log("restoreAll", [n]); return n; }
+  for (const c of ["users", "pages", "media", "invites", "drafts", "history"]) for (const r of data[c] || []) { s[c] = s[c] || {}; s[c][r.id] = r.data; n++; } save(s); log("restoreAll", [n]); return n; }
 export async function migrateToV2(h, ids, images, style) { op(); const s = load(); s.media[h] = images; const p = s.pages[h];
   if (p.profile) delete p.profile.avatar; if (p.featured) delete p.featured.image; p.media = ids; p.style = style; save(s); }
+// ---- 임시 저장 · 공개 · 버전 (실제 store.js 와 같은 동작) ----
+const content = p => JSON.parse(JSON.stringify({ profile: p.profile, featured: p.featured, links: p.links, style: p.style, media: p.media }));
+export async function getDraft(h) { const x = (load().drafts || {})[h]; return x ? { id: h, ...x } : null; }
+export async function getHistory(h) { const x = (load().history || {})[h]; return x ? { id: h, versions: x.versions.map(v => ({ ...v, at: ts(v.at) })) } : null; }
+export async function saveDraft(h, p, media) {
+  log("saveDraft", [h, content(p), media ? Object.keys(media) : null]);
+  const s = load(); s.drafts = s.drafts || {}; s.drafts[h] = { page: content(p), ...(media ? { media: { avatar: media.avatar || "", cover: media.cover || "", bg: media.bg || "" } } : {}), updatedAt: Date.now() }; save(s);
+}
+export async function deleteDraft(h) { log("deleteDraft", [h]); const s = load(); if (s.drafts) delete s.drafts[h]; save(s); }
+export async function publish(h, p, media, prev) {
+  log("publish", [h, content(p), media ? Object.keys(media) : null, media, !!prev]);
+  const s = load(); if (s.failPublish) { delete s.failPublish; save(s); throw Object.assign(new Error("unavailable"), { code: "unavailable" }); }
+  s.history = s.history || {}; s.drafts = s.drafts || {};
+  if (prev && JSON.stringify(content(prev)) !== JSON.stringify(content(p))) {
+    const old = (s.history[h] || {}).versions || [];
+    s.history[h] = { versions: [{ at: Date.now(), page: content(prev) }, ...old].slice(0, 5) };
+  }
+  s.pages[h] = { ...s.pages[h], published: true, ...content(p) };
+  if (media) s.media[h] = { avatar: media.avatar || "", cover: media.cover || "", bg: media.bg || "" };
+  delete s.drafts[h]; bumpM(s); save(s);
+}
+export async function unpublish(h) { log("unpublish", [h]); const s = load(); s.pages[h].published = false; bumpM(s); save(s); }

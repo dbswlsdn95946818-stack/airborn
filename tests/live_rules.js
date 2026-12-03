@@ -4,7 +4,7 @@
   const K = "AIzaSyCDb6wIpUH1ehcXmgWp1MJtXInZ9pCPpdc", P = "airborn-2eb41";
   const ROOT = `projects/${P}/databases/(default)/documents`;
   const DOCS = `https://firestore.googleapis.com/v1/${ROOT}`;
-  const S = await import('/airborn/store.js');
+  const S = await import([...performance.getEntriesByType('resource')].map(r => r.name).find(n => /\/store\.js/.test(n)) || '/airborn/store.js');
   const AU = await import('https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js');
   const opTok = await AU.getAuth().currentUser.getIdToken();
   const R = []; const log = (id, who, what, exp, got) => R.push({ id, who, what, exp, got, ok: exp === got });
@@ -98,12 +98,47 @@
   log("B4", "사용자 B", "자기 비공개 페이지 읽기", 200, await get(B.idToken, `pages/${HB}`));
   log("V5", "방문자", "A 계정 문서(이메일) 읽기", 403, await get(null, `users/${A.localId}`));
 
+  // ---- 임시 저장본 · 버전 기록 · 템플릿/대표 방식 (규칙 v4) ----
+  const content = { profile: { name: "Draft", bio: "secret draft" }, featured: { enabled: true, title: "d", subtitle: "", url: "", layout: "card" },
+    links: [{ id: "l1", title: "hidden", url: "https://example.com/draft", enabled: true, order: 1 }], style: { ...style, template: "clean" }, media: { avatar: "", cover: "", bg: "" } };
+  log("D1", "사용자 A", "자기 임시 저장본 만들기(사진 포함)", 200, await commit(A.idToken, `drafts/${HA}`, { page: content, media: { avatar: smallImg, cover: "", bg: "" } }, { ts: ["updatedAt"] }));
+  log("D2", "사용자 A", "자기 임시 저장본 읽기", 200, await get(A.idToken, `drafts/${HA}`));
+  log("D3", "방문자", "A 임시 저장본 읽기", 403, await get(null, `drafts/${HA}`));
+  log("D4", "사용자 B", "A 임시 저장본 읽기", 403, await get(B.idToken, `drafts/${HA}`));
+  log("D5", "사용자 B", "A 임시 저장본 덮어쓰기", 403, await commit(B.idToken, `drafts/${HA}`, { page: content }, { ts: ["updatedAt"] }));
+  log("D6", "사용자 A", "임시본에 허용 밖 항목(published) 추가", 403, await commit(A.idToken, `drafts/${HA}`, { page: content, published: true }, { ts: ["updatedAt"] }));
+  log("D7", "사용자 A", "임시본 사진 자리에 HTML 데이터", 403, await commit(A.idToken, `drafts/${HA}`, { page: content, media: { avatar: "data:text/html;base64,PHNjcmlwdD4=", cover: "", bg: "" } }, { ts: ["updatedAt"] }));
+  log("D8", "미승인 C", "임시 저장본 만들기", 403, await commit(C.idToken, `drafts/${HC}`, { page: content }, { ts: ["updatedAt"] }));
+  log("D9", "방문자", "임시 저장본 목록", 403, await get(null, "drafts"));
+  log("D10", "사용자 A", "임시 저장본 목록(남의 것 포함)", 403, await get(A.idToken, "drafts"));
+  log("H1", "사용자 A", "자기 버전 기록 저장(2개)", 200, await commit(A.idToken, `history/${HA}`, { versions: [{ page: content }, { page: content }] }, { ts: ["updatedAt"] }));
+  log("H2", "방문자", "A 버전 기록 읽기", 403, await get(null, `history/${HA}`));
+  log("H3", "사용자 B", "A 버전 기록 읽기", 403, await get(B.idToken, `history/${HA}`));
+  log("H4", "사용자 A", "버전 기록 6개(한도 5개 초과)", 403, await commit(A.idToken, `history/${HA}`, { versions: Array(6).fill({ page: content }) }, { ts: ["updatedAt"] }));
+  log("H5", "운영자", "임시 저장본·버전 목록(백업용)", "200/200", (await get(opTok, "drafts")) + "/" + (await get(opTok, "history")));
+  log("T1", "사용자 A", "템플릿(clean)·대표 방식(card) 저장", 200, await commit(A.idToken, `pages/${HA}`, page({ featured: content.featured, style: content.style }), { mask: PM, ts: ["updatedAt"] }));
+  log("T2", "사용자 A", "허용 밖 대표 방식(evil)", 403, await commit(A.idToken, `pages/${HA}`, page({ featured: { ...content.featured, layout: "evil" } }), { mask: PM, ts: ["updatedAt"] }));
+  log("T3", "사용자 A", "허용 밖 템플릿", 403, await commit(A.idToken, `pages/${HA}`, page({ style: { ...style, template: "hack" } }), { mask: PM, ts: ["updatedAt"] }));
+  // Publish 와 같은 일괄 쓰기 (공개 문서 + 이미지 + 버전 + 임시본 삭제 + 변경 표시)
+  const batch = async (t, writes) => (await fetch(`${DOCS}:commit`, { method: "POST", headers: H(t), body: JSON.stringify({ writes }) })).status;
+  const upd = (path, data, mask, ts = ["updatedAt"]) => ({ update: { name: `${ROOT}/${path}`, fields: fields(data) }, ...(mask ? { updateMask: { fieldPaths: mask } } : {}), updateTransforms: ts.map(f => ({ fieldPath: f, setToServerValue: "REQUEST_TIME" })) });
+  log("P1", "사용자 A", "Publish 일괄 쓰기(5개 문서)", 200, await batch(A.idToken, [
+    upd("meta/changes", {}, [], ["at"]),
+    upd(`pages/${HA}`, page({ profile: { name: "Published", bio: "" } }), PM),
+    upd(`media/${HA}`, { avatar: smallImg, cover: "", bg: "" }),
+    upd(`history/${HA}`, { versions: [{ page: content }] }),
+    { delete: `${ROOT}/drafts/${HA}` }]));
+  log("P2", "사용자 A", "Publish 후 임시본은 지워짐", 404, await get(A.idToken, `drafts/${HA}`));
+  log("P3", "방문자", "Publish 후 공개 페이지 읽기", 200, await get(null, `pages/${HA}`));
+  await commit(A.idToken, `drafts/${HA}`, { page: content }, { ts: ["updatedAt"] });
+
   // ---- 운영자 : 이용 중지 ----
   await S.setStatus(A.localId, HA, "suspended");
   log("S1", "중지된 A", "자기 페이지 수정", 403, await commit(A.idToken, `pages/${HA}`, page(), { mask: PM, ts: ["updatedAt"] }));
   log("S2", "중지된 A", "자기 이미지 수정", 403, await commit(A.idToken, `media/${HA}`, { avatar: "", cover: "", bg: "" }, { ts: ["updatedAt"] }));
   log("S3", "중지된 A", "스스로 다시 승인", 403, await commit(A.idToken, `users/${A.localId}`, { status: "approved" }, { mask: ["status"] }));
   log("S4", "방문자", "중지된 A 페이지 읽기", 403, await get(null, `pages/${HA}`));
+  log("S6", "중지된 A", "자기 임시 저장본 읽기", 403, await get(A.idToken, `drafts/${HA}`));
   await S.setStatus(A.localId, HA, "approved");
   log("S5", "다시 허용된 A", "자기 페이지 수정", 200, await commit(A.idToken, `pages/${HA}`, page(), { mask: PM, ts: ["updatedAt"] }));
   await S.revokeInvite(code);
@@ -118,7 +153,7 @@
   for (const [u, h] of [[A, HA], [B, HB]]) { try { await S.removeUser(u.localId, h); clean.push("ok"); } catch (e) { clean.push("fail " + e.code); } }
   clean.push(await del(opTok, `users/${C.localId}`), await del(opTok, `users/${D.localId}`), await del(opTok, `invites/${code}`), await del(opTok, `invites/${old}`), await del(opTok, `users/${E.localId}`));
   for (const u of [A, B, C, D, E]) clean.push((await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:delete?key=${K}`, { method: "POST", headers: H(), body: JSON.stringify({ idToken: u.idToken }) })).status);
-  const left = await Promise.all([`pages/${HA}`, `pages/${HB}`, `media/${HA}`, `users/${A.localId}`, `users/${B.localId}`, `users/${C.localId}`, `users/${D.localId}`, `users/${E.localId}`, `invites/${code}`, `invites/${old}`].map(p => get(opTok, p)));
+  const left = await Promise.all([`drafts/${HA}`, `history/${HA}`, `pages/${HA}`, `pages/${HB}`, `media/${HA}`, `users/${A.localId}`, `users/${B.localId}`, `users/${C.localId}`, `users/${D.localId}`, `users/${E.localId}`, `invites/${code}`, `invites/${old}`].map(p => get(opTok, p)));
   window.__LIVE = { rnd, results: R, clean, leftover: left, pass: R.filter(r => r.ok).length, total: R.length };
   return window.__LIVE;
 })();

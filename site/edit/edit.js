@@ -68,16 +68,28 @@ async function mediaId(dataUrl) {
 
 // ---------- 미리보기 ----------
 let frame = null;
+const frames = new Set();  // 옆 미리보기 + 크게 보기(데스크톱·전체) 창
 function push() {
-  if (frame && ready) frame.contentWindow.postMessage({ type: "ab-preview", page: clone(page), media: clone(media), work: true }, location.origin);
+  for (const f of frames) if (f.isConnected && f.dataset.ready === "1") f.contentWindow.postMessage({ type: "ab-preview", page: clone(page), media: clone(media), work: f.dataset.work === "1" }, location.origin);
 }
 window.addEventListener("message", e => {
-  if (frame && e.source === frame.contentWindow && e.origin === location.origin && e.data?.type === "ab-ready") { ready = true; push(); }
+  if (e.origin !== location.origin || e.data?.type !== "ab-ready") return;
+  for (const f of frames) if (f.contentWindow === e.source) { f.dataset.ready = "1"; ready = true; push(); }
 });
+let pubPage = null, pubMedia = null, pubPublished = false, hasDraft = false;
+function state() {  // dirty | draft | live | hidden
+  if (snapshot() !== saved) return "dirty";
+  if (hasDraft) return "draft";
+  return pubPublished ? "live" : "hidden";
+}
+const STATE_TEXT = () => ({ dirty: T("저장 안 된 변경"), draft: T("임시 저장됨 · 아직 공개 안 됨"), live: T("공개 중"), hidden: T("아직 공개 안 됨") });
 function changed() {
-  const dirty = snapshot() !== saved;
-  $("btn-save") && ($("btn-save").disabled = !dirty);
-  status(dirty ? T("저장 안 된 변경") : T("저장됨"), dirty ? "dirty" : "ok");
+  const st = state();
+  $("btn-draft") && ($("btn-draft").disabled = st !== "dirty");
+  $("btn-publish") && ($("btn-publish").disabled = st === "live");
+  $("btn-discard") && ($("btn-discard").hidden = !(st === "dirty" || st === "draft") || !pubPage);
+  $("ed-state") && ($("ed-state").textContent = STATE_TEXT()[st], $("ed-state").dataset.state = st);
+  status(STATE_TEXT()[st], st === "live" ? "ok" : st === "dirty" ? "dirty" : "");
   push();
 }
 
@@ -279,6 +291,8 @@ function linkRow(l, i, list) {
     el("div", { class: "ed-link-head" }, [
       el("span", { class: "ed-num", text: String(i + 1) }),
       el("label", { class: "ed-toggle" }, [on, T("공개")]),
+      el("button", { type: "button", class: "ed-icon ed-star" + (l.highlight ? " on" : ""), "aria-pressed": String(!!l.highlight), title: T("강조"), "aria-label": T("강조"), text: l.highlight ? "★" : "☆",
+        on: { click: () => { l.highlight = !l.highlight; if (!l.highlight) delete l.highlight; renderEditor(); } } }),
       el("button", { type: "button", class: "ed-icon", "aria-label": T("위로"), text: "↑", on: { click: () => move(-1) } }),
       el("button", { type: "button", class: "ed-icon", "aria-label": T("아래로"), text: "↓", on: { click: () => move(1) } }),
       el("button", { type: "button", class: "ed-icon ed-danger", "aria-label": T("삭제"), text: "✕", on: { click: () => {
@@ -305,6 +319,22 @@ function choice(key, options, label) {
       on: { click: () => { page.style[key] = v; renderEditor(); } } })))]);
 }
 
+function templateCard() {
+  const st = page.style;
+  const tpl = el("div", { class: "ed-tpls", role: "radiogroup", "aria-label": T("템플릿") }, Object.entries(AB.TEMPLATES).map(([k, t]) => {
+    const on = (st.template || "minimal") === k;
+    const b = el("button", { type: "button", role: "radio", "aria-checked": String(on), class: "ed-tpl" + (on ? " on" : ""), "data-tpl": k, on: { click: () => {
+      const same = ["bg", "bg2", "text", "accent", "button", "shape", "glow"].every(x => st[x] === t.style[x]);
+      if (!same && !confirm(T("템플릿을 고르면 지금 색·버튼 모양이 템플릿 값으로 바뀝니다. 계속할까요? (공개 전이면 '변경 취소'로 되돌릴 수 있습니다)"))) return;
+      Object.assign(st, t.style, { template: k }); page.featured.layout = t.featured; renderEditor();
+    } } }, [el("span", { class: "ed-tpl-sw" }), el("b", { text: { minimal: "Minimal", artist: "Artist", clean: "Clean" }[k] }),
+      el("small", { text: ({ minimal: T("어둡고 차분한 기본 (SILVER LAKE)"), artist: T("대표 이미지·포인트 색 강조"), clean: T("밝은 배경·또렷한 버튼") })[k] })]);
+    b.style.setProperty("--p1", t.style.bg); b.style.setProperty("--p2", t.style.bg2); b.style.setProperty("--p3", t.style.accent); b.style.setProperty("--p4", t.style.text);
+    return b;
+  }));
+  return tpl;
+}
+
 function designCard() {
   const st = page.style;
   const presets = el("div", { class: "ed-presets" }, Object.entries(AB.PRESETS).map(([name, p]) => {
@@ -317,93 +347,153 @@ function designCard() {
   const overlay = el("input", { type: "range", min: "0", max: "90", step: "5", value: String(st.overlay), "aria-label": T("배경 이미지 어둡게") });
   const ovv = el("span", { class: "ed-hint", text: st.overlay + "%" });
   overlay.addEventListener("input", () => { st.overlay = Number(overlay.value); ovv.textContent = st.overlay + "%"; changed(); });
-  return el("section", { class: "ed-card" }, [
-    el("h2", { text: T("디자인") }),
-    el("p", { class: "ed-muted", text: T("색·배경·버튼은 자유롭게 바꿀 수 있습니다. 배치와 AiRBorN 표시는 템플릿으로 고정됩니다.") }),
+  const low = Math.min(AB.contrast(st.text, st.bg), AB.contrast(st.text, st.bg2)) < 4.5 && !(media.bg && st.overlay >= 40);
+  const custom = el("details", { class: "ed-more", open: low ? true : null }, [el("summary", { text: T("색·배경 직접 정하기") }),
     el("div", { class: "ed-f" }, [T("빠른 테마"), presets]),
     el("div", { class: "ed-grid2" }, [colorField("bg", T("배경 위")), colorField("bg2", T("배경 아래")), colorField("text", T("글자")), colorField("accent", T("포인트"))]),
-    choice("button", [["glass", T("유리")], ["solid", T("채움")], ["outline", T("테두리")]], T("버튼 모양")),
-    choice("shape", [["rounded", T("둥근")], ["pill", T("알약")], ["square", T("각진")]], T("버튼 모서리")),
     el("label", { class: "ed-toggle" }, [glow, T("배경 빛 번짐")]),
     el("div", { class: "ed-f" }, [T("배경 이미지 (선택)")]),
     imagePicker("bg", { w: 1400, h: 1400, maxBytes: 300000 }),
-    el("label", { class: "ed-f" }, [T("배경 이미지 어둡게") + " ", ovv, overlay])
+    el("label", { class: "ed-f" }, [T("배경 이미지 어둡게") + " ", ovv, overlay])]);
+  return el("section", { class: "ed-card", id: "sec-appearance" }, [
+    el("h2", { text: T("디자인") }),
+    templateCard(),
+    choice("button", [["glass", T("유리")], ["solid", T("채움")], ["outline", T("테두리")]], T("버튼 모양")),
+    choice("shape", [["rounded", T("둥근")], ["pill", T("알약")], ["square", T("각진")]], T("버튼 모서리")),
+    low ? el("p", { class: "ed-warn", id: "ed-contrast", text: T("글자색이 배경과 비슷해 읽기 어렵습니다. 방문자에게는 읽히는 색으로 바꿔 보여 줍니다.") }) : null,
+    custom,
+    el("p", { class: "ed-hint", text: T("색·배경·버튼은 자유롭게 바꿀 수 있습니다. 배치와 AiRBorN 표시는 템플릿으로 고정됩니다.") })
   ]);
+}
+
+function featuredCard() {
+  const feOn = el("input", { type: "checkbox" }); feOn.checked = page.featured.enabled !== false;
+  feOn.addEventListener("change", () => { page.featured.enabled = feOn.checked; changed(); });
+  const [feUrl, feWarn] = urlIn(page.featured, "url");
+  const lay = page.featured.layout || (AB.TEMPLATES[page.style.template] || AB.TEMPLATES.minimal).featured;
+  return el("section", { class: "ed-card", id: "sec-featured" }, [
+    el("div", { class: "ed-row" }, [el("h2", { text: T("대표 콘텐츠") }), el("label", { class: "ed-toggle" }, [feOn, T("표시")])]),
+    el("div", { class: "ed-f" }, [T("보여 주는 방식"), el("div", { class: "ed-seg", role: "radiogroup" }, [["large", T("큰 이미지")], ["card", T("작은 카드")], ["button", T("버튼")]].map(([v, t]) =>
+      el("button", { type: "button", role: "radio", "aria-checked": String(lay === v), class: lay === v ? "on" : "", "data-layout": v, text: t,
+        on: { click: () => { page.featured.layout = v; renderEditor(); } } })))]),
+    lay !== "button" ? imagePicker("cover", { w: 1200, h: 900, maxBytes: 420000 }) : el("p", { class: "ed-hint", text: T("버튼 방식은 아래 '눌렀을 때 이동할 주소'가 있어야 버튼으로 보입니다. 없으면 카드로 보입니다.") }),
+    field(T("제목"), textIn(page.featured, "title", 60, { ph: T("예: 최신 음원") })),
+    field(T("부제"), textIn(page.featured, "subtitle", 80)),
+    field(T("눌렀을 때 이동할 주소 (선택)"), feUrl), feWarn
+  ]);
+}
+
+function publishCard() {
+  const pageUrl = location.origin + BASE + handle + "/";
+  const msg = el("p", { class: "ed-muted", id: "ed-pub-msg" });
+  const versions = el("div", { class: "ed-versions", id: "ed-versions" });
+  return el("section", { class: "ed-card", id: "sec-publish" }, [
+    el("h2", { text: T("공개하기") }),
+    el("p", { class: "ed-state", id: "ed-state" }),
+    el("p", { class: "ed-muted ed-url", text: pageUrl }),
+    el("div", { class: "ed-row ed-wrap" }, [
+      el("a", { class: "ed-ghost", id: "btn-view", href: pageUrl, target: "_blank", rel: "noopener", text: T("내 페이지 보기 ↗") }),
+      el("button", { type: "button", class: "ed-ghost", id: "btn-copy-link", text: T("링크 복사"), on: { click: () => navigator.clipboard?.writeText(pageUrl).then(() => status(T("주소 복사됨"), "ok")) } }),
+      el("button", { type: "button", class: "ed-ghost", id: "btn-discard", text: T("변경 취소"), on: { click: discard } }),
+      el("button", { type: "button", class: "ed-ghost", id: "btn-versions", text: T("이전 버전"), on: { click: () => showVersions(versions, msg) } }),
+      pubPublished ? el("button", { type: "button", class: "ed-ghost ed-danger", id: "btn-hide", text: T("페이지 숨기기"), on: { click: hidePage } }) : null
+    ]),
+    versions, msg,
+    el("details", { class: "ed-notice" }, [el("summary", { text: T("페이지 삭제·개인정보 안내") }),
+      el("p", { text: T("임시 저장한 내용과 사진은 나와 운영자만 볼 수 있고, Publish 를 눌러야 공개됩니다.") }),
+      el("p", { text: T("비공개로 돌리면 글·링크는 즉시 숨겨지고, 사진과 공유 미리보기 카드는 몇 분 안에 공개 주소에서 지워집니다. 페이지·계정 삭제는 운영자에게 요청하세요.") }),
+      el("p", { text: T("삭제해도 지울 수 없는 곳: 이미 페이지를 본 사람의 브라우저 캐시, 카카오톡·검색엔진에 저장된 미리보기, 운영자가 보관한 암호화 백업 파일(복구용). 공개 저장소의 과거 기록에는 사용자 사진이 남지 않습니다.") })])
+  ]);
+}
+
+function previewPane() {
+  frame = el("iframe", { class: "ed-frame", title: T("미리보기"), src: "../preview.html" });
+  frame.dataset.work = "1"; frames.clear(); frames.add(frame); ready = false;
+  const modes = el("div", { class: "ed-pmodes", role: "group", "aria-label": T("미리보기") }, [
+    el("button", { type: "button", class: "on", "aria-pressed": "true", text: T("모바일") }),
+    el("button", { type: "button", id: "btn-pv-desktop", "aria-pressed": "false", text: T("데스크톱"), on: { click: () => bigPreview("desktop") } }),
+    el("button", { type: "button", id: "btn-pv-full", "aria-pressed": "false", text: T("전체 화면"), on: { click: () => bigPreview("full") } })]);
+  return el("div", { class: "ed-preview" }, [modes, el("div", { class: "ed-phone" }, [frame])]);
+}
+function bigPreview(kind) {
+  const f = el("iframe", { class: "ed-bigframe", title: T("미리보기"), src: "../preview.html" });
+  f.dataset.work = "0";  // 공개 화면과 똑같이 (주소 없는 링크는 숨김)
+  frames.add(f);
+  const box = el("div", { class: "ed-bigbox " + kind }, [f]);
+  let fit = null;
+  const prevFocus = document.activeElement;
+  const close = () => { frames.delete(f); ov.remove(); document.removeEventListener("keydown", esc); if (fit) removeEventListener("resize", fit); prevFocus && prevFocus.focus && prevFocus.focus(); };
+  const esc = e => { if (e.key === "Escape") close(); else if (e.key === "Tab") { e.preventDefault(); $("btn-pv-close")?.focus(); } };
+  f.addEventListener("load", () => { try { f.contentWindow.addEventListener("keydown", esc); } catch (x) {} });
+  const ov = el("div", { class: "ed-overlay", id: "ed-overlay", role: "dialog", "aria-modal": "true", "aria-label": T("미리보기") }, [
+    el("div", { class: "ed-ovbar" }, [el("span", { text: kind === "desktop" ? T("데스크톱 미리보기") : T("전체 화면 미리보기") }),
+      el("button", { type: "button", class: "ed-ghost", id: "btn-pv-close", text: T("닫기"), on: { click: close } })]), box]);
+  if (kind === "desktop") {  // 1280px 화면을 창 크기에 맞춰 축소
+    fit = () => { const sc = Math.min(1, (innerWidth - 32) / 1280, (innerHeight - 80) / 800); f.style.transform = `scale(${sc})`; box.style.width = 1280 * sc + "px"; box.style.height = 800 * sc + "px"; };
+    fit(); addEventListener("resize", fit);
+  }
+  document.addEventListener("keydown", esc);
+  document.body.append(ov);
+  $("btn-pv-close").focus();
 }
 
 function renderEditor() {
   const scroll = window.scrollY;
   app.innerHTML = "";
   page.links.sort((a, b) => (a.order || 0) - (b.order || 0));
-  const pageUrl = location.origin + BASE + handle + "/";
-  const pub = el("input", { type: "checkbox" }); pub.checked = !!page.published;
-  pub.addEventListener("change", () => { page.published = pub.checked; changed(); });
-  const feOn = el("input", { type: "checkbox" }); feOn.checked = page.featured.enabled !== false;
-  feOn.addEventListener("change", () => { page.featured.enabled = feOn.checked; changed(); });
-  const [feUrl, feWarn] = urlIn(page.featured, "url");
-
+  const nav = el("nav", { class: "ed-secnav", "aria-label": T("구역") }, [["sec-profile", T("프로필")], ["sec-links", T("링크 목록")], ["sec-appearance", T("디자인")], ["sec-publish", T("공개하기")]].map(([id, t]) =>
+    el("a", { href: "#" + id, text: t, on: { click: e => { e.preventDefault(); const tgt = $(id); if (view !== "edit") $("tab-edit")?.click(); tgt && tgt.scrollIntoView({ behavior: "smooth", block: "start" }); } } })));
   const form = el("div", { class: "ed-form" }, [
     opMode ? el("p", { class: "ed-card ed-op", text: T("운영자 편집 모드 · @{h}", { h: handle }) }) : null,
-    el("section", { class: "ed-card" }, [
-      el("div", { class: "ed-row" }, [el("label", { class: "ed-toggle big" }, [pub, T("페이지 공개")]),
-        el("a", { class: "ed-ghost", href: pageUrl, target: "_blank", rel: "noopener", text: T("열기 ↗") }),
-        el("button", { type: "button", class: "ed-ghost", text: T("주소 복사"), on: { click: () => navigator.clipboard?.writeText(pageUrl).then(() => status(T("주소 복사됨"), "ok")) } })]),
-      el("p", { class: "ed-muted ed-url", text: pageUrl })
-    ]),
-    !lastPublished && !page.links.length && !opMode ? el("section", { class: "ed-guide", id: "ed-guide" }, [
+    nav,
+    !pubPublished && !page.links.length && !opMode ? el("section", { class: "ed-guide", id: "ed-guide" }, [
       el("h2", { text: T("처음이라면 3단계") }),
       el("ol", {}, [el("li", { text: T("프로필 사진·이름·소개를 채웁니다") }), el("li", { text: T("+ 링크 추가로 SNS·음원 주소(https)를 넣습니다") }),
-        el("li", { text: T("맨 위 '페이지 공개'를 켜고 아래 저장을 누릅니다") })]),
+        el("li", { text: T("아래 Publish 를 누르면 바로 공개됩니다") })]),
       el("p", { class: "ed-hint", text: T("오른쪽(휴대폰은 위 '미리보기' 탭)에 바로 보입니다. 색·버튼 모양은 아래 디자인에서 바꿉니다.") })]) : null,
-    el("section", { class: "ed-card" }, [
+    el("section", { class: "ed-card", id: "sec-profile" }, [
       el("h2", { text: T("프로필") }),
       imagePicker("avatar", { w: 320, h: 320, square: true, maxBytes: 110000 }),
       field(T("이름"), textIn(page.profile, "name", 40)),
       field(T("소개"), textIn(page.profile, "bio", 200, { area: true, ph: T("한두 줄 소개") }), T("최대 200자"))
     ]),
-    el("section", { class: "ed-card" }, [
-      el("div", { class: "ed-row" }, [el("h2", { text: T("대표 이미지") }), el("label", { class: "ed-toggle" }, [feOn, T("표시")])]),
-      imagePicker("cover", { w: 1200, h: 900, maxBytes: 420000 }),
-      field(T("제목"), textIn(page.featured, "title", 60, { ph: T("예: 최신 음원") })),
-      field(T("부제"), textIn(page.featured, "subtitle", 80)),
-      field(T("눌렀을 때 이동할 주소 (선택)"), feUrl), feWarn
-    ]),
-    el("section", { class: "ed-card" }, [
+    featuredCard(),
+    el("section", { class: "ed-card", id: "sec-links" }, [
       el("h2", { text: T("링크 ({n}/30)", { n: page.links.length }) }),
+      el("p", { class: "ed-hint", text: T("☆ 를 누르면 강조됩니다. 중요한 링크는 ↑ 로 맨 위에 두세요.") }),
       ...page.links.map((l, i) => linkRow(l, i, page.links)),
-      el("button", { type: "button", class: "ed-ghost ed-wide", text: T("+ 링크 추가"), disabled: page.links.length >= 30, on: { click: () => {
+      el("button", { type: "button", class: "ed-ghost ed-wide", id: "btn-add-link", text: T("+ 링크 추가"), disabled: page.links.length >= 30, on: { click: () => {
         page.links.push({ id: uid(), title: "", url: "", enabled: true, order: page.links.length + 1 }); renderEditor();
         const last = app.querySelector(".ed-link:last-of-type input[type=text]"); last && last.focus();
       } } })
     ]),
     designCard(),
-    el("details", { class: "ed-card ed-notice" }, [el("summary", { text: T("페이지 삭제·개인정보 안내") }),
-      el("p", { text: T("비공개로 돌리면 글·링크는 즉시 숨겨지고, 사진과 공유 미리보기 카드는 몇 분 안에 공개 주소에서 지워집니다. 페이지·계정 삭제는 운영자에게 요청하세요.") }),
-      el("p", { text: T("삭제해도 지울 수 없는 곳: 이미 페이지를 본 사람의 브라우저 캐시, 카카오톡·검색엔진에 저장된 미리보기, 운영자가 보관한 암호화 백업 파일(복구용). 공개 저장소의 과거 기록에는 사용자 사진이 남지 않습니다.") })])
+    publishCard()
   ]);
-
-  frame = el("iframe", { class: "ed-frame", title: T("미리보기"), src: "../preview.html" });
-  ready = false;
-  const preview = el("div", { class: "ed-preview" }, [el("div", { class: "ed-phone" }, [frame])]);
   const tabs = el("div", { class: "ed-tabs", role: "tablist" }, [["edit", T("편집")], ["preview", T("미리보기")]].map(([v, t]) =>
-    el("button", { type: "button", role: "tab", "aria-selected": String(view === v), text: t, on: { click: () => {
-      view = v; app.dataset.view = v; tabs.querySelectorAll("button").forEach(b => b.setAttribute("aria-selected", String(b.textContent === t)));
+    el("button", { type: "button", role: "tab", id: "tab-" + v, "aria-selected": String(view === v), text: t, on: { click: () => {
+      view = v; app.dataset.view = v; tabs.querySelectorAll("button").forEach(b => b.setAttribute("aria-selected", String(b.id === "tab-" + v)));
     } } })));
   app.dataset.view = view;
-  const save = el("div", { class: "ed-savebar" }, [el("button", { type: "button", class: "ed-primary", id: "btn-save", text: T("저장 · 바로 공개 반영"), on: { click: doSave } })]);
-  app.append(tabs, el("div", { class: "ed-grid" }, [form, preview]), save);
+  const bar = el("div", { class: "ed-savebar" }, [
+    el("button", { type: "button", class: "ed-ghost", id: "btn-draft", text: T("임시 저장"), on: { click: doDraft } }),
+    el("button", { type: "button", class: "ed-primary", id: "btn-publish", text: T("Publish · 공개"), on: { click: doPublish } })]);
+  app.append(tabs, el("div", { class: "ed-grid" }, [form, previewPane()]), bar);
   window.scrollTo(0, scroll);
   changed();
 }
 
 function normalize(p, m) {
   const legacyAvatar = AB.safeImg(p.profile?.avatar || ""), legacyCover = AB.safeImg(p.featured?.image || "");
+  const f = p.featured || {};
+  const featured = { enabled: f.enabled !== false, title: f.title || "", subtitle: f.subtitle || "", url: f.url || "" };
+  if (AB.FEATURED_LAYOUTS.includes(f.layout)) featured.layout = f.layout;
   return {
     page: {
       published: !!p.published,
       profile: { name: p.profile?.name || "", bio: p.profile?.bio || "" },
-      featured: { enabled: p.featured?.enabled !== false, title: p.featured?.title || "", subtitle: p.featured?.subtitle || "", url: p.featured?.url || "" },
-      links: (p.links || []).map((l, i) => ({ id: String(l.id || uid()), title: l.title || "", url: l.url || "", enabled: l.enabled !== false, order: l.order || i + 1 })),
+      featured,
+      links: (p.links || []).map((l, i) => { const o = { id: String(l.id || uid()), title: l.title || "", url: l.url || "", enabled: l.enabled !== false, order: l.order || i + 1 }; if (l.highlight === true) o.highlight = true; return o; }),
       style: AB.normStyle(p.style),
       media: { avatar: p.media?.avatar || "", cover: p.media?.cover || "", bg: p.media?.bg || "" }
     },
@@ -412,14 +502,60 @@ function normalize(p, m) {
   };
 }
 
-async function doSave() {
+function checkUrls() {
   const bad = [page.featured.url, ...page.links.map(l => l.url)].filter(u => u && !isHttps(u));
-  if (bad.length && !confirm(T("https 가 아닌 주소 {n}개는 페이지에 표시되지 않습니다. 그래도 저장할까요?", { n: bad.length }))) return;
-  $("btn-save").disabled = true; status(T("저장 중…"));
+  return !bad.length || confirm(T("https 가 아닌 주소 {n}개는 페이지에 표시되지 않습니다. 그래도 저장할까요?", { n: bad.length }));
+}
+async function doDraft() {
+  if (!checkUrls()) return;
+  $("btn-draft").disabled = true; status(T("저장 중…"));
   try {
-    await S.savePage(handle, page, mediaDirty ? media : null, lastPublished);
-    lastPublished = page.published; mediaDirty = false; saved = snapshot(); changed(); status(page.published ? T("저장됨 · 공개 페이지에 바로 반영") : T("저장됨 · 비공개 상태"), "ok");
-  } catch (e) { $("btn-save").disabled = false; status(T("저장 실패: ") + (e.code || e.message), "err"); }
+    await S.saveDraft(handle, page, mediaDirty ? media : null);
+    hasDraft = true; saved = snapshot(); changed(); status(T("임시 저장됨 · 아직 공개 안 됨"), "ok");
+  } catch (e) { changed(); status(T("저장 실패: ") + (e.code || e.message), "err"); }
+}
+async function doPublish() {
+  if (!checkUrls()) return;
+  $("btn-publish").disabled = true; status(T("공개하는 중…"));
+  try {
+    const hadContent = pubPage && (pubPublished || pubPage.links.length || pubPage.profile.bio || pubPage.featured.title);
+    await S.publish(handle, page, mediaDirty ? media : null, hadContent ? pubPage : null);
+    pubPage = clone(page); pubMedia = clone(media); pubPublished = true; page.published = true; lastPublished = true; hasDraft = false; mediaDirty = false;
+    saved = snapshot(); renderEditor(); status(T("공개됨 · 내 페이지에 바로 반영"), "ok");
+  } catch (e) { changed(); status(T("공개 실패: ") + (e.code || e.message), "err"); }
+}
+async function discard() {
+  if (!confirm(T("마지막으로 공개한 상태로 되돌릴까요? 임시 저장한 내용도 지워집니다."))) return;
+  try { if (hasDraft) await S.deleteDraft(handle); } catch (e) { status(T("실패: ") + (e.code || e.message), "err"); return; }
+  page = clone(pubPage); page.published = pubPublished; media = clone(pubMedia); mediaDirty = false; hasDraft = false;
+  saved = snapshot(); renderEditor(); status(T("되돌렸습니다"), "ok");
+}
+async function hidePage() {
+  if (!confirm(T("페이지를 숨길까요? 방문자는 '페이지를 찾을 수 없습니다'를 보게 됩니다. 다시 Publish 하면 공개됩니다."))) return;
+  try { await S.unpublish(handle); pubPublished = false; page.published = false; lastPublished = false; pubPage.published = false;
+    { const sv = JSON.parse(saved); sv[0].published = false; saved = JSON.stringify(sv); }  // 저장 안 한 편집은 그대로 '변경 있음'
+    renderEditor(); status(T("숨김 · 비공개 상태"), "ok"); }
+  catch (e) { status(T("실패: ") + (e.code || e.message), "err"); }
+}
+async function showVersions(box, msg) {
+  box.innerHTML = ""; msg.textContent = T("불러오는 중…");
+  let h = null; try { h = await S.getHistory(handle); } catch (e) { msg.textContent = T("불러오기 실패: ") + (e.code || e.message); return; }
+  const vs = (h && h.versions) || [];
+  msg.textContent = vs.length ? T("Publish 할 때마다 직전 공개본이 최근 5개까지 보관됩니다.") : T("아직 이전 버전이 없습니다. Publish 할 때마다 직전 공개본이 보관됩니다.");
+  vs.forEach((v, i) => {
+    const at = v.at && v.at.toDate ? v.at.toDate() : new Date(v.at || 0);
+    const vp = v.page || {};
+    box.append(el("div", { class: "ed-version" }, [
+      el("span", { text: at.toLocaleString(I.lang() === "ko" ? "ko-KR" : "en-US", { dateStyle: "medium", timeStyle: "short" }) }),
+      el("span", { class: "ed-muted", text: T("링크 {n}개", { n: (vp.links || []).length }) }),
+      el("button", { type: "button", class: "ed-ghost", "data-version": String(i), text: T("불러오기"), on: { click: () => {
+        const n = normalize({ ...vp, published: pubPublished }, null).page;
+        let kept = 0;
+        for (const k of ["avatar", "cover", "bg"]) if (n.media[k] !== (pubPage || page).media[k]) { n.media[k] = (pubPage || page).media[k]; kept++; }
+        page = n; media = clone(pubMedia || media); mediaDirty = false; renderEditor();
+        status(kept ? T("이전 버전을 불러왔습니다 (사진은 현재 것 유지) · Publish 하면 공개") : T("이전 버전을 불러왔습니다 · Publish 하면 공개"), "dirty");
+      } } })]));
+  });
 }
 
 async function boot() {
@@ -434,19 +570,25 @@ async function boot() {
     }
     const p = await S.getPage(handle);
     if (!p) { if (opMode) throw new Error(T("페이지 없음")); return screenNoPage(); }
-    let m = null; try { m = await S.getMedia(handle); } catch (e) {}
+    const [m, dr] = await Promise.all([S.getMedia(handle).catch(() => null), S.getDraft ? S.getDraft(handle).catch(() => null) : null]);
     const n = normalize(p, m);
+    pubPage = clone(n.page); pubMedia = clone(n.media); pubPublished = n.page.published;
     page = n.page; media = n.media; lastPublished = page.published;
-    // v1 데이터(이미지가 페이지 안에 있던 형식)는 다음 저장 때 자동으로 media 로 분리
+    // v1 데이터(이미지가 페이지 안에 있던 형식)는 다음 공개 때 자동으로 media 로 분리
     mediaDirty = n.legacy;
-    if (n.legacy) for (const k of ["avatar", "cover"]) page.media[k] = await mediaId(media[k]);
+    if (n.legacy) { for (const k of ["avatar", "cover"]) page.media[k] = await mediaId(media[k]); pubPage = clone(page); }
+    hasDraft = !!(dr && dr.page);
+    if (hasDraft) {  // 임시 저장본이 있으면 이어서 편집
+      const dn = normalize({ ...dr.page, published: pubPublished }, dr.media || m);
+      page = dn.page; if (dr.media) { media = dn.media; mediaDirty = true; }
+    }
     saved = snapshot();
-    if (n.legacy) saved = JSON.stringify([page, false]);
+    if (n.legacy && !hasDraft) saved = JSON.stringify([page, false]);  // 예전 형식: 공개 1번으로 이미지 분리하도록 '변경 있음'
     $("ed-title").textContent = "@" + handle;
     renderEditor();
+    if (hasDraft) status(T("임시 저장본을 불러왔습니다 · 아직 공개 안 됨"), "");
   } catch (e) { app.innerHTML = ""; app.append(el("p", { class: "ed-center ed-err", text: T("불러오기 실패: ") + (e.code || e.message) })); }
 }
-
 let leaving = false;
 window.addEventListener("beforeunload", e => { if (!leaving && page && snapshot() !== saved) { e.preventDefault(); e.returnValue = ""; } });
 

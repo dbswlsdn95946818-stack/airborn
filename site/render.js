@@ -12,7 +12,14 @@
   var BRAND = "AiRBorN";
   var HEX = /^#[0-9a-fA-F]{6}$/;
   var MEDIA_ID = /^[a-f0-9]{8,16}\.(webp|jpg|png)$/;
-  var DEFAULT_STYLE = { bg: "#060807", bg2: "#060807", text: "#d6dedb", accent: "#3fe0a8", button: "glass", shape: "rounded", glow: true, overlay: 60 };
+  var DEFAULT_STYLE = { bg: "#060807", bg2: "#060807", text: "#d6dedb", accent: "#3fe0a8", button: "glass", shape: "rounded", glow: true, overlay: 60, template: "minimal" };
+  /** 템플릿 = 값 묶음 + 글꼴 처리 (구조·브랜드는 고정). Minimal = 기존 SILVER LAKE */
+  var TEMPLATES = {
+    minimal: { style: { bg: "#060807", bg2: "#060807", text: "#d6dedb", accent: "#3fe0a8", button: "glass", shape: "rounded", glow: true }, featured: "large" },
+    artist:  { style: { bg: "#07060b", bg2: "#140c1f", text: "#ece6f5", accent: "#c3a6ff", button: "glass", shape: "pill", glow: true }, featured: "large" },
+    clean:   { style: { bg: "#f5f6f5", bg2: "#e9ecea", text: "#151a19", accent: "#151a19", button: "solid", shape: "rounded", glow: false }, featured: "card" }
+  };
+  var FEATURED_LAYOUTS = ["large", "card", "button"];
   var ACCENTS = { emerald: "#3fe0a8", silver: "#d6dedb", ice: "#8fd3ff", violet: "#b9a4ff", rose: "#ff9ec7", amber: "#ffc46b", mint: "#9ff0d4", white: "#f2f4f3" };
   var PRESETS = {
     "silver lake": { bg: "#060807", bg2: "#060807", text: "#d6dedb", accent: "#3fe0a8" },
@@ -62,6 +69,22 @@
     return e;
   }
   function clip(s, n) { s = typeof s === "string" ? s : ""; return s.length > n ? s.slice(0, n) : s; }
+  /** WCAG 대비 */
+  function lum(hex) {
+    return [1, 3, 5].map(function (i) { var c = parseInt(hex.substr(i, 2), 16) / 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); })
+      .reduce(function (a, c, i) { return a + c * [0.2126, 0.7152, 0.0722][i]; }, 0);
+  }
+  function contrast(a, b) { var x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); }
+  function mix(a, b) { return "#" + [1, 3, 5].map(function (i) { return ("0" + Math.round((parseInt(a.substr(i, 2), 16) + parseInt(b.substr(i, 2), 16)) / 2).toString(16)).slice(-2); }).join(""); }
+  /** 표시용 글자색: 저장값은 그대로 두고, 배경과 대비가 4.5:1 미만이면 읽히는 색으로 바꿔 보여 줌 */
+  function readable(text, bg, bg2) {
+    // 그라데이션은 위·아래 두 색 모두에서 읽혀야 함 → 가장 나쁜 쪽 대비로 판단
+    var worst = function (c) { return Math.min(contrast(c, bg), contrast(c, bg2 || bg)); };
+    if (worst(text) >= 4.5) return text;
+    var best = text;
+    ["#f2f4f3", "#111615"].forEach(function (c) { if (worst(c) > worst(best)) best = c; });
+    return best;
+  }
   function rgb(hex) { return [1, 3, 5].map(function (i) { return parseInt(hex.substr(i, 2), 16); }).join(", "); }
 
   /** v1(accent 이름) → v2(직접 색) 호환 */
@@ -75,17 +98,23 @@
     if (["rounded", "pill", "square"].indexOf(s.shape) > -1) o.shape = s.shape;
     if (typeof s.glow === "boolean") o.glow = s.glow;
     if (typeof s.overlay === "number" && s.overlay >= 0 && s.overlay <= 90) o.overlay = Math.round(s.overlay);
+    if (TEMPLATES[s.template]) o.template = s.template;
     return o;
   }
 
   function applyStyle(style, bgUrl) {
     var s = normStyle(style), r = document.documentElement.style, b = document.body;
+    // 배경 사진이 있으면 어둡게 덮은 위에 글이 놓이므로 어두운 배경 기준으로 판단
+    var dark = bgUrl && s.overlay >= 40, bgRef = dark ? "#0b0b0b" : mix(s.bg, s.bg2);
+    var text = dark ? readable(s.text, bgRef) : readable(s.text, s.bg, s.bg2);
     r.setProperty("--bg", s.bg); r.setProperty("--bg2", s.bg2);
-    r.setProperty("--silver", s.text); r.setProperty("--text-rgb", rgb(s.text));
+    r.setProperty("--silver", text); r.setProperty("--text-rgb", rgb(text));
+    r.setProperty("--on-accent", contrast("#071510", s.accent) >= contrast("#f5f7f6", s.accent) ? "#071510" : "#f5f7f6");
     r.setProperty("--emerald", s.accent); r.setProperty("--em-rgb", rgb(s.accent));
     r.setProperty("--overlay", String(s.overlay / 100));
-    ["btn-glass", "btn-solid", "btn-outline", "shape-rounded", "shape-pill", "shape-square"].forEach(function (c) { b.classList.remove(c); });
-    b.classList.add("btn-" + s.button, "shape-" + s.shape, "ab-themed");
+    ["btn-glass", "btn-solid", "btn-outline", "shape-rounded", "shape-pill", "shape-square", "tpl-minimal", "tpl-artist", "tpl-clean"].forEach(function (c) { b.classList.remove(c); });
+    b.classList.add("btn-" + s.button, "shape-" + s.shape, "tpl-" + s.template, "ab-themed");
+    b.classList.toggle("light-ui", lum(bgRef) > 0.4);
     b.classList.toggle("no-glow", !s.glow);
     b.classList.toggle("has-bg-image", !!bgUrl);
     if (bgUrl) b.style.setProperty("--bg-image", 'url("' + bgUrl.replace(/["\\]/g, "") + '")');
@@ -150,27 +179,62 @@
 
     var hero = el("header", "hero");
     var av = el("img", "mark");
-    av.alt = ""; av.width = 72; av.height = 72;
+    av.alt = ""; av.width = 64; av.height = 64; av.decoding = "async";
+    try { av.setAttribute("fetchpriority", "high"); } catch (e) {}
     var avSrc = imageSrc("avatar", page, opts);
     if (avSrc) { withFallback(av, "avatar", opts); av.src = avSrc; }
     else av.src = (opts.base || "") + "assets/default-avatar.svg";
     hero.appendChild(av);
     hero.appendChild(el("h1", "name", clip(p.name, 40) || "Untitled"));
-    if (p.bio) hero.appendChild(el("p", "bio", clip(p.bio, 200)));
+    if (p.bio) {
+      var bio = el("p", "bio", clip(p.bio, 200));
+      hero.appendChild(bio);
+      // 3줄 넘으면 접어 두고 탭하면 펼침 (글은 바꾸지 않음)
+      if (!opts.full) {
+        // 화면에 보일 때(숨겨진 미리보기 탭 포함)·회전할 때마다 다시 재서 3줄 넘을 때만 '더 보기'
+        var opened = false;
+        var check = function () {
+          if (opened || !bio.clientHeight) return;
+          var over = bio.scrollHeight > bio.clientHeight + 2;
+          bio.classList.toggle("more", over);
+          if (over) { bio.tabIndex = 0; bio.setAttribute("role", "button"); bio.setAttribute("aria-expanded", "false"); }
+          else { bio.removeAttribute("tabindex"); bio.removeAttribute("role"); bio.removeAttribute("aria-expanded"); }
+        };
+        var open = function () { if (!bio.classList.contains("more")) return; opened = true; bio.classList.remove("clamp", "more"); bio.removeAttribute("role"); bio.removeAttribute("tabindex"); bio.setAttribute("aria-expanded", "true"); };
+        bio.addEventListener("click", open); bio.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } });
+        if (window.ResizeObserver) new ResizeObserver(check).observe(bio); else setTimeout(check, 0);
+      }
+      if (!opts.full) bio.classList.add("clamp");
+    }
     main.appendChild(hero);
 
     var f = page.featured || {};
     var fImg = imageSrc("cover", page, opts), fUrl = safeUrl(f.url);
+    var layout = FEATURED_LAYOUTS.indexOf(f.layout) > -1 ? f.layout : (TEMPLATES[(page.style || {}).template] || TEMPLATES.minimal).featured;
+    if (layout === "button" && !fUrl) layout = "card";  // 눌러도 아무 일 없는 버튼 모양은 만들지 않음
     if (f.enabled !== false && (fImg || f.title)) {
-      var card = el(fUrl ? "a" : "div", "card" + (fUrl ? "" : " no-link"));
-      if (fUrl) { card.href = fUrl; card.target = "_blank"; card.rel = "noopener noreferrer"; card.dataset.id = "featured"; }
-      if (fImg) { var im = el("img", "art"); im.alt = ""; im.loading = "lazy"; withFallback(im, "cover", opts); im.src = fImg; card.appendChild(im); }
-      else card.appendChild(el("div", "art gen"));
-      var meta = el("div", "meta");
-      if (f.title) meta.appendChild(el("div", "title", clip(f.title, 60)));
-      if (f.subtitle) meta.appendChild(el("div", "sub", clip(f.subtitle, 80)));
-      card.appendChild(meta);
-      var fs = el("section", "featured"); fs.appendChild(card);
+      var fs = el("section", "featured f-" + layout);
+      if (layout === "button") {  // 일반 버튼: 링크 버튼과 같은 모양 + 강조
+        var fb = el(fUrl ? "a" : "div", "btn hl feat" + (fUrl ? "" : " no-link"));
+        if (fUrl) { fb.href = fUrl; fb.target = "_blank"; fb.rel = "noopener noreferrer"; fb.dataset.id = "featured"; }
+        fb.innerHTML = svg(ICONS[fUrl ? iconFor(fUrl) : "note"], "ic");
+        var fl = el("span", "label", clip(f.title, 60) || clip(f.subtitle, 80) || (function () { try { return new URL(fUrl).hostname; } catch (e) { return "Link"; } })());
+        fb.appendChild(fl);
+        fs.appendChild(fb);
+      } else {
+        var card = el(fUrl ? "a" : "div", "card feat" + (fUrl ? "" : " no-link") + (layout === "card" ? " small" : ""));
+        if (fUrl) { card.href = fUrl; card.target = "_blank"; card.rel = "noopener noreferrer"; card.dataset.id = "featured"; }
+        if (fImg) {
+          var im = el("img", "art"); im.alt = ""; im.loading = "lazy"; im.decoding = "async";
+          im.width = layout === "card" ? 64 : 800; im.height = layout === "card" ? 64 : 400;
+          withFallback(im, "cover", opts); im.src = fImg; card.appendChild(im);
+        } else card.appendChild(el("div", "art gen"));
+        var meta = el("div", "meta");
+        if (f.title) meta.appendChild(el("div", "title", clip(f.title, 60)));
+        if (f.subtitle) meta.appendChild(el("div", "sub", clip(f.subtitle, 80)));
+        card.appendChild(meta);
+        fs.appendChild(card);
+      }
       main.appendChild(fs);
     }
 
@@ -181,7 +245,7 @@
       var sec = el("section", "sec"); var list = el("div", "links");
       links.forEach(function (l) {
         var href = safeUrl(l.url);
-        var a = el("a", "btn" + (href ? "" : " pending"));
+        var a = el("a", "btn" + (href ? "" : " pending") + (l.highlight === true ? " hl" : ""));
         if (href) { a.href = href; a.target = "_blank"; a.rel = "noopener noreferrer"; }
         a.dataset.id = clip(String(l.id || ""), 40);
         a.innerHTML = svg(ICONS[iconFor(href)], "ic");
@@ -200,13 +264,15 @@
     root.appendChild(lake);
     root.appendChild(main);
 
+    // 등장 효과는 짧게, 앞쪽 몇 개만 (링크가 늦게 보이지 않게)
     var i = 0;
-    main.querySelectorAll(".ab-badge, .hero, .card, .btn, .ab-foot").forEach(function (n) {
-      n.classList.add("fade"); n.style.setProperty("--i", i++);
+    main.querySelectorAll(".ab-badge, .hero, .feat, .btn").forEach(function (n) {
+      if (i < 6) { n.classList.add("fade"); n.style.setProperty("--i", i++); }
     });
     return main;
   }
 
   window.AiRBorN = { render: render, normStyle: normStyle, DEFAULT_STYLE: DEFAULT_STYLE, ACCENTS: ACCENTS, PRESETS: PRESETS,
+    TEMPLATES: TEMPLATES, FEATURED_LAYOUTS: FEATURED_LAYOUTS, contrast: contrast, readable: readable, mix: mix,
     safeUrl: safeUrl, safeImg: safeImg, iconFor: iconFor, BRAND: BRAND, MEDIA_ID: MEDIA_ID };
 })();

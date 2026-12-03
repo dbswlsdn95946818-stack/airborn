@@ -1,5 +1,6 @@
 rules_version = '2';
-// AiRBorN Firestore 보안 규칙 v2
+// AiRBorN Firestore 보안 규칙 v4 (2026-12-03: 템플릿·대표 방식 값, 임시 저장본 drafts·버전 기록 history 추가)
+// ※ 사이트 배포 전에 이 규칙을 먼저 게시해야 함 — 새 편집기의 Publish·임시 저장은 v4 규칙이 있어야 동작
 // - 운영자: 아래 이메일 목록 (구글 계정, 이메일 인증된 것만) — 앱 안에서 스스로 얻을 방법 없음
 // - 일반 사용자: 운영자 승인 후, 자기 페이지(pages)·이미지(media)의 허용된 필드만 수정
 // - 브랜드(AiRBorN)·템플릿 구조는 데이터에 존재하지 않음 → 허용 목록 밖의 필드는 저장 자체가 거부됨
@@ -30,11 +31,13 @@ service cloud.firestore {
 
     function profileOk(p) { return p is map && p.keys().hasOnly(['name', 'bio']) && strOk(p.name, 40) && strOk(p.bio, 200); }
     function featuredOk(f) {
-      return f is map && f.keys().hasOnly(['enabled', 'title', 'subtitle', 'url'])
-        && f.enabled is bool && strOk(f.title, 60) && strOk(f.subtitle, 80) && urlOk(f.url);
+      return f is map && f.keys().hasOnly(['enabled', 'title', 'subtitle', 'url', 'layout'])
+        && f.enabled is bool && strOk(f.title, 60) && strOk(f.subtitle, 80) && urlOk(f.url)
+        && (!('layout' in f) || f.layout in ['large', 'card', 'button']);
     }
     function styleOk(s) {
-      return s is map && s.keys().hasOnly(['bg', 'bg2', 'text', 'accent', 'button', 'shape', 'glow', 'overlay'])
+      return s is map && s.keys().hasOnly(['bg', 'bg2', 'text', 'accent', 'button', 'shape', 'glow', 'overlay', 'template'])
+        && (!('template' in s) || s.template in ['minimal', 'artist', 'clean'])
         && hexOk(s.bg) && hexOk(s.bg2) && hexOk(s.text) && hexOk(s.accent)
         && s.button in ['glass', 'solid', 'outline'] && s.shape in ['rounded', 'pill', 'square']
         && s.glow is bool && s.overlay is int && s.overlay >= 0 && s.overlay <= 90;
@@ -141,6 +144,30 @@ service cloud.firestore {
         && imgOk(request.resource.data.avatar, 120000)
         && imgOk(request.resource.data.cover, 450000)
         && imgOk(request.resource.data.bg, 320000)
+        && request.resource.data.updatedAt == request.time);
+    }
+
+    // ---------------- 임시 저장본 · 공개 버전 기록 (본인과 운영자만 — 방문자·다른 사용자 차단) ----------------
+    match /drafts/{handle} {
+      allow list: if isOperator();
+      allow get, delete: if isOperator() || ownsHandle(handle);
+      allow create, update: if isOperator() || (
+        ownsHandle(handle)
+        && request.resource.data.keys().hasOnly(['page', 'media', 'updatedAt'])
+        && request.resource.data.page is map
+        && request.resource.data.page.keys().hasOnly(['profile', 'featured', 'links', 'style', 'media'])
+        && (!('media' in request.resource.data) || (request.resource.data.media.keys().hasOnly(['avatar', 'cover', 'bg'])
+            && imgOk(request.resource.data.media.avatar, 120000) && imgOk(request.resource.data.media.cover, 450000)
+            && imgOk(request.resource.data.media.bg, 320000)))
+        && request.resource.data.updatedAt == request.time);
+    }
+    match /history/{handle} {
+      allow list: if isOperator();
+      allow get, delete: if isOperator() || ownsHandle(handle);
+      allow create, update: if isOperator() || (
+        ownsHandle(handle)
+        && request.resource.data.keys().hasOnly(['versions', 'updatedAt'])
+        && request.resource.data.versions is list && request.resource.data.versions.size() <= 5
         && request.resource.data.updatedAt == request.time);
     }
 

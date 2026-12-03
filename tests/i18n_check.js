@@ -2,7 +2,7 @@
 const fs = require("fs"), path = require("path");
 global.window = {}; global.document = { documentElement: {}, readyState: "complete", querySelectorAll: () => [], title: "" };
 global.location = { search: "", href: "http://x/" }; global.localStorage = { getItem: () => null, setItem() {} };
-require(path.join(__dirname, "../site/i18n.js"));
+require(path.join(__dirname, "../site/i18n.js")); require(path.join(__dirname, "../site/i18n-app.js"));
 const D = window.ABi18n._dict; let fail = 0, n = 0;
 const ok = (c, m) => { n++; if (!c) { fail++; console.log("FAIL", m); } };
 for (const f of ["site/edit/edit.js", "site/admin/admin.js", "site/app.js", "site/render.js", "site/store.js"]) {

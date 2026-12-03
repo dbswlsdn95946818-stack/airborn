@@ -60,6 +60,39 @@ export function savePage(h, p, media, wasPublished) {
   return b.commit();
 }
 
+// ---------- 임시 저장 · 공개 · 버전 (임시본은 drafts/{h}: 본인·운영자만, 방문자에게 안 보임) ----------
+const content = p => ({ profile: p.profile, featured: p.featured, links: p.links, style: p.style, media: p.media });
+export const getDraft = async h => snap(await F.getDoc(d("drafts", h)));
+export const getHistory = async h => snap(await F.getDoc(d("history", h)));
+export function saveDraft(h, p, media) {
+  const data = { page: content(p), updatedAt: F.serverTimestamp() };
+  if (media) data.media = { avatar: media.avatar || "", cover: media.cover || "", bg: media.bg || "" };
+  return F.setDoc(d("drafts", h), data);
+}
+export const deleteDraft = h => F.deleteDoc(d("drafts", h));
+/** 공개: 공개 문서·이미지 갱신 + 직전 공개본을 버전 기록(최근 5개)에 + 임시본 삭제 + 자동 반영 표시 — 한 번에 */
+export async function publish(h, p, media, prev) {
+  let versions = [], historyOk = true;
+  if (prev) {
+    // 기록을 못 읽으면 덮어쓰지 않음 (예전 버전을 지우지 않도록) — 이번 버전만 기록되지 않음
+    try { versions = ((await getHistory(h)) || {}).versions || []; } catch (e) { historyOk = false; }
+    if (historyOk && JSON.stringify(content(prev)) !== JSON.stringify(content(p))) versions = [{ at: F.Timestamp.now(), page: content(prev) }, ...versions].slice(0, 5);
+  }
+  const b = F.writeBatch(db);
+  bump(b);
+  b.update(d("pages", h), { published: true, ...content(p), updatedAt: F.serverTimestamp() });
+  if (media) b.set(d("media", h), { avatar: media.avatar || "", cover: media.cover || "", bg: media.bg || "", updatedAt: F.serverTimestamp() });
+  if (prev && historyOk && versions.length) b.set(d("history", h), { versions, updatedAt: F.serverTimestamp() });
+  b.delete(d("drafts", h));
+  return b.commit();
+}
+/** 숨기기: 공개 여부만 끔 (내용은 그대로) */
+export function unpublish(h) {
+  const b = F.writeBatch(db); bump(b);
+  b.update(d("pages", h), { published: false, updatedAt: F.serverTimestamp() });
+  return b.commit();
+}
+
 // ---------- 운영자 ----------
 export async function listUsers() {
   const qs = await F.getDocs(F.query(F.collection(db, "users"), F.limit(500)));
@@ -95,7 +128,7 @@ export function setPublished(h, v) {
 }
 export async function removeUser(uid, handle) {
   const b = F.writeBatch(db);
-  if (handle) { b.delete(d("pages", handle)); b.delete(d("media", handle)); bump(b); }
+  if (handle) { b.delete(d("pages", handle)); b.delete(d("media", handle)); b.delete(d("drafts", handle)); b.delete(d("history", handle)); bump(b); }
   b.delete(d("users", uid));
   return b.commit();
 }
@@ -119,7 +152,7 @@ const enc = v => v instanceof F.Timestamp ? { __ts: v.toMillis() } : Array.isArr
   : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, enc(x)])) : v;
 const decTs = v => v && typeof v === "object" && "__ts" in v && Object.keys(v).length === 1 ? F.Timestamp.fromMillis(v.__ts)
   : Array.isArray(v) ? v.map(decTs) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, decTs(x)])) : v;
-const COLS = ["users", "pages", "media", "invites"];
+const COLS = ["users", "pages", "media", "invites", "drafts", "history"];
 export async function exportAll() {
   const out = { app: "airborn", version: 2, exportedAt: new Date().toISOString() };
   for (const c of COLS) out[c] = (await F.getDocs(F.query(F.collection(db, c), F.limit(1000)))).docs.map(s => ({ id: s.id, data: enc(s.data()) }));
@@ -129,9 +162,15 @@ export async function restoreAll(data) {
   if (!data || data.app !== "airborn") throw new Error(tr("AiRBorN 백업 파일이 아닙니다"));
   const ops = [];
   for (const c of COLS) for (const r of data[c] || []) ops.push([c, r.id, decTs(r.data)]);
-  for (let i = 0; i < ops.length; i += 400) {
-    const b = F.writeBatch(db);
-    ops.slice(i, i + 400).forEach(([c, id, v]) => b.set(d(c, id), v));
+  // 한 번에 보내는 양을 400개·약 8MB 이하로 (사진이 든 문서가 많아도 요청 한도 10MB 를 넘지 않게)
+  let i = 0;
+  while (i < ops.length) {
+    const b = F.writeBatch(db); let n = 0, bytes = 0;
+    while (i < ops.length && n < 400) {
+      const sz = JSON.stringify(ops[i][2]).length;
+      if (n && bytes + sz > 8e6) break;
+      b.set(d(ops[i][0], ops[i][1]), ops[i][2]); bytes += sz; n++; i++;
+    }
     bump(b);
     await b.commit();
   }
